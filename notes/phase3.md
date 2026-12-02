@@ -121,3 +121,25 @@ they were rendered with; the mismatch grows with `pipelineLatency` and varies fr
   paint/frame phase); the only untagged frames are pre-session page content.
 - **Default `pipelineLatency` changed from 2 to 1**: a page frame is submitted one OpenXR frame after its views
   were sent, so predicting one period ahead matches the frame it's shown in.
+
+## Checkpoint 3.3 (passed)
+
+User: much better; rotation stable; occasional stutters when moving the head side to side (translation), none
+when rotating. Latencies 0/1/2 felt similar, 0 best. Log: frame age mean 1.00 max 1 in steady seconds.
+
+- **Stutter cause**: in short stretches the paint/OpenXR phase drifts and 16–24 frames/s reuse the previous
+  surface (frame age 1–2). WiVRn's headset reprojection corrects orientation but not position, so a repeated frame
+  is invisible when rotating and a small jump when translating. Fix belongs to Phase 6 timing (e.g. the OpenXR
+  thread waiting a few ms for the expected paint).
+- **Default `pipelineLatency` is now 0** (user preference).
+
+## WiVRn-macOS dashboard crash on headset wake (external)
+
+About half the time, putting the headset on crashed WiVRn.app (6 crash reports on 2026-12-01). Every one:
+`EXC_BAD_ACCESS` at 0x8 in `QProcess::readAllStandardOutput()` called from
+`wivrn_server::on_server_ready_read_standard_output()` in wivrn-dashboard 26.9.5. Server log each time: `user
+presence changed to true`, ~0.2 s later `Network exception: Error on control socket, Session paused`, then `No
+OpenXR client connected, exiting`. So: the headset's USB (adb reverse) control connection drops as it wakes; if no
+OpenXR app is connected the server exits; the dashboard then reads stdout from the exited server's QProcess and
+crashes. With Tidepool running, the same drop only pauses the session and it reconnects (21:16). Related to the
+fork's own TODO about USB control-socket drops. Workaround: start Tidepool before putting the headset on.

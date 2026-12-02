@@ -97,9 +97,9 @@ function resolveUrl(arg: string | undefined): string
 }
 
 const latencyArg = process.argv.find((arg) => arg.startsWith("--pipeline-latency="));
-// 1: the page's frame is submitted one OpenXR frame after its views were sent (measured), so rendering for one
-// period past the current display time matches the frame it is shown in.
-const pipelineLatency = latencyArg ? Number(latencyArg.slice("--pipeline-latency=".length)) : 1;
+// 0 by default: felt best in the headset (Checkpoint 3.3), though frames are shown one OpenXR frame after their
+// views were sent, so 1 would match the display time exactly. Submitting the rendered pose makes either stable.
+const pipelineLatency = latencyArg ? Number(latencyArg.slice("--pipeline-latency=".length)) : 0;
 
 const contentUrl = resolveUrl(process.argv.find((arg) => arg.startsWith("--url="))?.slice("--url=".length));
 

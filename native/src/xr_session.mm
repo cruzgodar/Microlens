@@ -99,7 +99,7 @@ namespace
 	std::thread g_thread;
 	std::atomic<bool> g_running { false };
 	std::atomic<bool> g_stopRequested { false };
-	std::atomic<double> g_latencyFrames { 1.0 }; // page views are predicted this many display periods ahead
+	std::atomic<double> g_latencyFrames { 0.0 }; // page views are predicted this many display periods ahead
 	std::atomic<bool> g_fakeViews { false };     // debug: synthetic page views while the real ones are invalid
 	std::set<std::string> g_loggedOnce; // OpenXR thread only
 
