@@ -16,12 +16,13 @@ fs.mkdirSync(logDir, { recursive: true });
 
 export const logFilePath = path.join(logDir, `run-${stamp}.txt`);
 
-const stream = fs.createWriteStream(logFilePath, { flags: "a" });
+// Synchronous writes so nothing is lost when the app exits right after logging.
+const fd = fs.openSync(logFilePath, "a");
 
 export function log(message: string): void
 {
 	const t = new Date();
 	const line = `[${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}.${pad(t.getMilliseconds(), 3)}] ${message}`;
 	console.log(line);
-	stream.write(line + "\n");
+	fs.writeSync(fd, line + "\n");
 }
