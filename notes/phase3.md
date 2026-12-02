@@ -189,3 +189,9 @@ User: as bad or worse; `untagged 91`, tag pixels all (24,24,24). Reproduced offl
   canvas, or when the page draws outside its XR callbacks. (The earlier "3600 draws outside" was our own tag clears.)
 - Result offline: mandelbulb and pose-cube both 90/90 frames matched to their rendered pose, untagged 0, frame age
   1–2.
+
+## Checkpoint 3.4: mandelbulb passes
+
+User (2026-12-02): "Only the occasional small jitters remain, and the latency feels great now." Log over 34 s:
+90.0 paints/s (min 88.9), 88.4 page XR frames/s, frame age mean 1.2, no warnings, ~10 stale surface reuses/s (the
+remaining small jitter; Phase 6 timing). Mandelbulb is the heavy applet from Checkpoint 2.3.
