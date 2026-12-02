@@ -195,3 +195,8 @@ User: as bad or worse; `untagged 91`, tag pixels all (24,24,24). Reproduced offl
 User (2026-12-02): "Only the occasional small jitters remain, and the latency feels great now." Log over 34 s:
 90.0 paints/s (min 88.9), 88.4 page XR frames/s, frame age mean 1.2, no warnings, ~10 stale surface reuses/s (the
 remaining small jitter; Phase 6 timing). Mandelbulb is the heavy applet from Checkpoint 2.3.
+
+## Phase 3 complete (2026-12-02)
+
+User confirmed a simple applet also enters VR and looks correct (no log of that run found; mandelbulb's 09:30 run
+was the newest). Exit criteria met: one simple and one heavy applet (mandelbulb) work in VR.
