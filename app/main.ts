@@ -1,9 +1,9 @@
 // Electron main. Runs the addon's OpenXR frame loop until quit, prints the head pose, and once the session reports
 // its eye size, renders the page (--url=..., default test-pages/stereo-colors.html) in a hidden offscreen window.
-import { app, BrowserWindow } from "electron";
+import { app } from "electron";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { createContentWindow, SessionInfo, SurfaceInfo } from "./content";
+import { ContentWindow, createContentWindow, SessionInfo, SurfaceInfo } from "./content";
 import { log, logFilePath } from "./log";
 
 // Pages are local test content or the user's own dev server; the CSP warning is noise in our logs.
@@ -24,7 +24,7 @@ interface HelloInfo
 
 interface XrEvent
 {
-	type: "log" | "state" | "session" | "pose" | "exited";
+	type: "log" | "state" | "session" | "frame" | "pose" | "exited";
 	message: string;
 }
 
@@ -69,6 +69,8 @@ interface Addon
 	start(onEvent: (event: XrEvent) => void): boolean;
 	stop(): void;
 	getStats(): XrStats;
+	setPipelineLatency(frames: number): void;
+	setDebugFakeViews(enabled: boolean): void;
 	inspectSurface(handle: Buffer): SurfaceInfo;
 	submitSurface(handle: Buffer, frameCount: number): void;
 	verifySurfaceCopy(handle: Buffer): string;
@@ -94,6 +96,9 @@ function resolveUrl(arg: string | undefined): string
 	return pathToFileURL(path.resolve(file)).href + (query ? `?${query}` : "");
 }
 
+const latencyArg = process.argv.find((arg) => arg.startsWith("--pipeline-latency="));
+const pipelineLatency = latencyArg ? Number(latencyArg.slice("--pipeline-latency=".length)) : 2;
+
 const contentUrl = resolveUrl(process.argv.find((arg) => arg.startsWith("--url="))?.slice("--url=".length));
 
 const addonPath = path.join(__dirname, "..", "native", "build", "Release", "tidepool_xr.node");
@@ -106,7 +111,8 @@ const wivrnManifest = "/Applications/WiVRn.app/Contents/Resources/openxr/1/openx
 const stopTimeoutMs = 5000;
 
 let addon: Addon;
-let contentWindow: BrowserWindow | undefined;
+let contentWindow: ContentWindow | undefined;
+let frameMessages = 0;
 let xrRunning = false;
 let quitting = false;
 
@@ -156,6 +162,16 @@ function onXrEvent(event: XrEvent): void
 		{
 			contentWindow = createContentWindow({ url: contentUrl, session, sink: addon, autoEnter: !process.argv.includes("--no-auto-enter") });
 		}
+	}
+
+	else if (event.type === "frame")
+	{
+		if (frameMessages++ === 0)
+		{
+			log("first frame message from the addon (forwarded to the page every frame from now on)");
+		}
+
+		contentWindow?.sendFrame(event.message);
 	}
 
 	else if (event.type === "pose")
@@ -212,6 +228,14 @@ app.whenReady().then(() =>
 			return;
 		}
 
+		addon.setPipelineLatency(pipelineLatency);
+		if (process.argv.includes("--debug-fake-views"))
+		{
+			addon.setDebugFakeViews(true);
+			log("DEBUG: --debug-fake-views: synthetic page views while the headset's are invalid");
+		}
+
+		log(`pipeline latency ${pipelineLatency} display periods (page views are predicted this far past each frame's display time; --pipeline-latency=N)`);
 		xrRunning = addon.start(onXrEvent);
 		log(`OpenXR thread ${xrRunning ? "started" : "FAILED to start"}`);
 	}

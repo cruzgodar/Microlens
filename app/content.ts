@@ -1,9 +1,9 @@
 // The hidden offscreen window that renders the page on the Mac's GPU. Each paint's IOSurface goes to the addon,
 // which copies its halves into the eyes.
-import { BrowserWindow, ipcMain, OffscreenSharedTexture } from "electron";
+import { BrowserWindow, ipcMain, MessageChannelMain, MessagePortMain, OffscreenSharedTexture } from "electron";
 import path from "node:path";
 import { log } from "./log";
-import { Channels, PROTOCOL_VERSION, SessionInfo, SessionInfoReply, XrStateMessage } from "./protocol";
+import { Channels, PortMessage, PROTOCOL_VERSION, SessionInfo, SessionInfoReply, XrStateMessage } from "./protocol";
 
 export type { SessionInfo } from "./protocol";
 
@@ -74,7 +74,14 @@ export interface ContentOptions
 	autoEnter: boolean;
 }
 
-export function createContentWindow({ url, session, sink, autoEnter }: ContentOptions): BrowserWindow
+export interface ContentWindow
+{
+	window: BrowserWindow;
+	// Forwards one FrameMessage JSON string to the page (dropped until the page has its port).
+	sendFrame(json: string): void;
+}
+
+export function createContentWindow({ url, session, sink, autoEnter }: ContentOptions): ContentWindow
 {
 	let width = session.eyeWidth * 2;
 	let height = session.eyeHeight;
@@ -98,6 +105,18 @@ export function createContentWindow({ url, session, sink, autoEnter }: ContentOp
 	});
 
 	let xrStarted = false;
+	let framePort: MessagePortMain | null = null;
+
+	ipcMain.on(Channels.wantPort, (event) =>
+	{
+		logFirstMessage(Channels.wantPort);
+		framePort?.close();
+		const { port1, port2 } = new MessageChannelMain();
+		framePort = port1;
+		const message: PortMessage = { version: PROTOCOL_VERSION };
+		event.sender.postMessage(Channels.port, message, [port2]);
+		log("frame port sent to the page");
+	});
 	let probeAt = 0; // time to probe the eye centers once after the session starts
 
 	ipcMain.on(Channels.sessionInfo, (event) =>
@@ -301,5 +320,11 @@ export function createContentWindow({ url, session, sink, autoEnter }: ContentOp
 
 	log(`loading ${url}`);
 	win.loadURL(url);
-	return win;
+	return {
+		window: win,
+		sendFrame(json: string)
+		{
+			framePort?.postMessage(json);
+		},
+	};
 }

@@ -123,6 +123,22 @@ static Napi::Value Stop(const Napi::CallbackInfo& info)
 	return info.Env().Undefined();
 }
 
+static Napi::Value SetPipelineLatency(const Napi::CallbackInfo& info)
+{
+	if (info.Length() > 0 && info[0].IsNumber())
+	{
+		xr::setPipelineLatency(info[0].As<Napi::Number>().DoubleValue());
+	}
+
+	return info.Env().Undefined();
+}
+
+static Napi::Value SetDebugFakeViews(const Napi::CallbackInfo& info)
+{
+	xr::setDebugFakeViews(info.Length() > 0 && info[0].ToBoolean().Value());
+	return info.Env().Undefined();
+}
+
 static Napi::Value GetStats(const Napi::CallbackInfo& info)
 {
 	Napi::Env env = info.Env();
@@ -242,6 +258,8 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("start", Napi::Function::New(env, Start));
 	exports.Set("stop", Napi::Function::New(env, Stop));
 	exports.Set("getStats", Napi::Function::New(env, GetStats));
+	exports.Set("setPipelineLatency", Napi::Function::New(env, SetPipelineLatency));
+	exports.Set("setDebugFakeViews", Napi::Function::New(env, SetDebugFakeViews));
 	exports.Set("inspectSurface", Napi::Function::New(env, InspectSurface));
 	exports.Set("submitSurface", Napi::Function::New(env, SubmitSurface));
 	exports.Set("verifySurfaceCopy", Napi::Function::New(env, VerifySurfaceCopy));

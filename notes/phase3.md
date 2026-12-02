@@ -79,3 +79,23 @@ IWER 2.9 has a **host mode** (`iwer/host` entry point, `XRDeviceOptions.host: XR
 
 My run on `test-pages/pose-cube.html`: session started, 90 XR frames/s, 90 paints/s, no GL errors; CPU probe of
 the composited surface found the cube's yellow face (242, 217, 77) at the center of both eyes.
+
+## Phase 3.2: live poses
+
+- Addon: every OpenXR frame (`shouldRender`), `xrLocateViews` at `predictedDisplayTime + pipelineLatency ×
+  predictedDisplayPeriod` in STAGE (LOCAL if no stage), plus LOCAL's pose in STAGE. Emitted as a `FrameMessage`
+  JSON string (`app/protocol.ts`): `id`, `aheadMs`, `stage`, 2 × 11 view numbers (pose + `XrFovf`), `local`.
+  `aheadMs` uses `XR_KHR_convert_timespec_time` (now enabled) to put the target time on the page's
+  `performance.now()` clock.
+- Transport: TSFN → Electron main → `MessageChannelMain` port (requested by the preload at every page load) →
+  preload → `window.__tidepool.onFrame` in the main world. Each message runs one `device.runHostFrame` with
+  `baseIsStage = true`, so `local-floor` sits on the real floor (STAGE is 1.6 m below LOCAL here).
+- `pipelineLatency` defaults to 2 periods (`--pipeline-latency=N`; `addon.setPipelineLatency`). The shell slider
+  comes in Phase 5.
+- Measured (synthetic views): 90 page XR frames/s, 0 OpenXR frames missed, page frame callbacks ~0.2 ms, views
+  arrive **~57 ms ahead** of their display time: WiVRn's predicted display time is already ~35 ms out (its encode
+  + stream + decode), plus 2 × 11.1 ms.
+- `--debug-fake-views`: while the headset's views are invalid (asleep), send a synthetic head 1.6 m up in STAGE,
+  ±45° FOV, 63 mm IPD, so the pipeline can be tested without wearing the headset.
+- Still pending for 3.3: our projection layer is submitted with the pose located at the current frame's display
+  time, not the pose the page rendered with.

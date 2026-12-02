@@ -18,7 +18,8 @@
 			"defines": [
 				"NAPI_VERSION=9",
 				"NAPI_CPP_EXCEPTIONS",
-				"XR_USE_GRAPHICS_API_METAL"
+				"XR_USE_GRAPHICS_API_METAL",
+				"XR_USE_TIMESPEC"
 			],
 			"libraries": [
 				"<(openxr_dir)/lib/libopenxr_loader.dylib",

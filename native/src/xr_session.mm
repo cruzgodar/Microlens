@@ -18,6 +18,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <time.h>
 #include <vector>
 
 namespace
@@ -49,6 +50,8 @@ namespace
 		float floorY = -1.6f; // LOCAL-space floor height; replaced by the STAGE origin once it is located
 		bool floorFromStage = false;
 		bool sessionInfoSent = false;
+		uint64_t frameId = 0;
+		PFN_xrConvertTimespecTimeToTimeKHR toXrTime = nullptr;
 		Clock::time_point lastPoseEmit {};
 		XrSessionState state = XR_SESSION_STATE_UNKNOWN;
 		bool sessionRunning = false;
@@ -66,6 +69,8 @@ namespace
 		uint64_t windowStale = 0;      // ...of which reused the previous surface
 		double windowAgeMs = 0;        // sum of surface age (paint arrival to submit) over page frames
 		uint64_t pushCountAtStart = 0;
+		uint64_t pageFramesSent = 0;    // view messages sent to the page
+		uint64_t pageFramesInvalid = 0; // ...skipped because the views weren't valid
 		double windowWaitMs = 0;
 		XrTime lastDisplayTime = 0;
 	};
@@ -76,6 +81,8 @@ namespace
 	std::thread g_thread;
 	std::atomic<bool> g_running { false };
 	std::atomic<bool> g_stopRequested { false };
+	std::atomic<double> g_latencyFrames { 2.0 }; // page views are predicted this many display periods ahead
+	std::atomic<bool> g_fakeViews { false };     // debug: synthetic page views while the real ones are invalid
 	std::set<std::string> g_loggedOnce; // OpenXR thread only
 
 	void emit(const std::string& type, const std::string& message)
@@ -158,10 +165,12 @@ namespace
 		xrEnumerateInstanceExtensionProperties(nullptr, count, &count, props.data());
 		bool haveMetal = false;
 		bool haveDebug = false;
+		bool haveTimespec = false;
 		for (const XrExtensionProperties& p : props)
 		{
 			haveMetal |= strcmp(p.extensionName, XR_KHR_METAL_ENABLE_EXTENSION_NAME) == 0;
 			haveDebug |= strcmp(p.extensionName, XR_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0;
+			haveTimespec |= strcmp(p.extensionName, XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME) == 0;
 		}
 
 		if (!haveMetal)
@@ -175,6 +184,11 @@ namespace
 		if (haveDebug)
 		{
 			extensions.push_back(XR_EXT_DEBUG_UTILS_EXTENSION_NAME);
+		}
+
+		if (haveTimespec)
+		{
+			extensions.push_back(XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME);
 		}
 
 		XrInstanceCreateInfo info { XR_TYPE_INSTANCE_CREATE_INFO };
@@ -203,6 +217,17 @@ namespace
 		{
 			logf("runtime %s %s, API %s, debug_utils %s", ip.runtimeName, versionString(ip.runtimeVersion).c_str(),
 				versionString(info.applicationInfo.apiVersion).c_str(), haveDebug ? "on" : "unavailable");
+		}
+
+		if (haveTimespec)
+		{
+			check(xrGetInstanceProcAddr(s.instance, "xrConvertTimespecTimeToTimeKHR", (PFN_xrVoidFunction*)&s.toXrTime),
+				"xrGetInstanceProcAddr(xrConvertTimespecTimeToTimeKHR)");
+		}
+
+		else
+		{
+			logf("runtime lacks %s; page frame times will be approximate", XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME);
 		}
 
 		if (haveDebug)
@@ -514,6 +539,95 @@ namespace
 		emit("pose", buf);
 	}
 
+	XrTime xrNow(Session& s)
+	{
+		if (!s.toXrTime)
+		{
+			return 0;
+		}
+
+		timespec ts;
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		XrTime now = 0;
+		return XR_SUCCEEDED(s.toXrTime(s.instance, &ts, &now)) ? now : 0;
+	}
+
+	// Per-frame view message for the page (IWER host frame), as JSON:
+	// { id, aheadMs, stage, views: [px, py, pz, qx, qy, qz, qw, left, right, up, down] x 2, local: [p, q] }.
+	// Views are located latency periods past this frame's display time, in STAGE (floor origin) when available.
+	void emitFrame(Session& s, const XrFrameState& fs, Counters& c)
+	{
+		XrSpace base = s.stageSpace != XR_NULL_HANDLE ? s.stageSpace : s.localSpace;
+		bool stage = base == s.stageSpace;
+		XrTime target = fs.predictedDisplayTime + (XrTime)(g_latencyFrames.load() * (double)fs.predictedDisplayPeriod);
+
+		XrViewLocateInfo li { XR_TYPE_VIEW_LOCATE_INFO };
+		li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+		li.displayTime = target;
+		li.space = base;
+		XrViewState vs { XR_TYPE_VIEW_STATE };
+		XrView views[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } };
+		uint32_t n = 0;
+		if (!check(xrLocateViews(s.session, &li, &vs, 2, &n, views), "xrLocateViews(page)", true) || n != 2
+			|| !(vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT))
+		{
+			c.pageFramesInvalid++;
+			if (!g_fakeViews)
+			{
+				return;
+			}
+
+			// Debug: a head 1.6 m above the base origin (eye height in LOCAL is 0), looking down -Z, 63 mm IPD.
+			for (int i = 0; i < 2; i++)
+			{
+				views[i].pose = { { 0, 0, 0, 1 }, { i == 0 ? -0.0315f : 0.0315f, stage ? 1.6f : 0.0f, 0 } };
+				views[i].fov = { -0.785398f, 0.785398f, 0.785398f, -0.785398f };
+			}
+
+			if (g_loggedOnce.insert("fake-views").second)
+			{
+				logf("DEBUG: views invalid, sending synthetic page views (--debug-fake-views)");
+			}
+		}
+
+		XrPosef local { { 0, 0, 0, 1 }, { 0, 0, 0 } };
+		if (stage)
+		{
+			XrSpaceLocation loc { XR_TYPE_SPACE_LOCATION };
+			if (check(xrLocateSpace(s.localSpace, s.stageSpace, target, &loc), "xrLocateSpace(LOCAL in STAGE)", true)
+				&& (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT))
+			{
+				local = loc.pose;
+			}
+		}
+
+		XrTime now = xrNow(s);
+		double aheadMs = now != 0 ? (double)(target - now) / 1e6 : (g_latencyFrames.load() + 1) * (double)fs.predictedDisplayPeriod / 1e6;
+
+		char buf[768];
+		int len = snprintf(buf, sizeof(buf), "{\"id\":%llu,\"aheadMs\":%.3f,\"stage\":%s,\"views\":[", (unsigned long long)s.frameId,
+			aheadMs, stage ? "true" : "false");
+		for (int i = 0; i < 2; i++)
+		{
+			const XrPosef& p = views[i].pose;
+			const XrFovf& f = views[i].fov;
+			len += snprintf(buf + len, sizeof(buf) - len, "%s%.5f,%.5f,%.5f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f", i == 0 ? "" : ",",
+				p.position.x, p.position.y, p.position.z, p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w,
+				f.angleLeft, f.angleRight, f.angleUp, f.angleDown);
+		}
+
+		snprintf(buf + len, sizeof(buf) - len, "],\"local\":[%.5f,%.5f,%.5f,%.6f,%.6f,%.6f,%.6f]}", local.position.x,
+			local.position.y, local.position.z, local.orientation.x, local.orientation.y, local.orientation.z, local.orientation.w);
+
+		if (g_loggedOnce.insert("first-page-view-message").second)
+		{
+			logf("page views: base %s, predicted %.2f periods ahead; first message %s", stage ? "STAGE" : "LOCAL", g_latencyFrames.load(), buf);
+		}
+
+		emit("frame", buf);
+		c.pageFramesSent++;
+	}
+
 	void renderFrame(Session& s, Counters& c)
 	{
 		XrFrameState fs { XR_TYPE_FRAME_STATE };
@@ -541,6 +655,12 @@ namespace
 		if (!check(xrBeginFrame(s.session, &bi), "xrBeginFrame", true))
 		{
 			return;
+		}
+
+		s.frameId++;
+		if (fs.shouldRender)
+		{
+			emitFrame(s, fs, c);
 		}
 
 		XrCompositionLayerProjectionView projViews[2] = { { XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW },
@@ -707,9 +827,10 @@ namespace
 		uint64_t pushes = surfacePushCount();
 		if (pushes > c.pushCountAtStart || c.windowPageFrames > 0)
 		{
-			logf("page: %.1f paints/s received, %llu frames submitted with a page surface, %llu reused a stale surface, surface age at submit avg %.1f ms",
+			logf("page: %.1f paints/s received, %llu frames submitted with a page surface, %llu reused a stale surface, surface age at submit avg %.1f ms; view messages sent %llu (invalid %llu), latency %.2f periods",
 				(pushes - c.pushCountAtStart) / elapsed, (unsigned long long)c.windowPageFrames, (unsigned long long)c.windowStale,
-				c.windowPageFrames > 0 ? c.windowAgeMs / c.windowPageFrames : 0.0);
+				c.windowPageFrames > 0 ? c.windowAgeMs / c.windowPageFrames : 0.0, (unsigned long long)c.pageFramesSent,
+				(unsigned long long)c.pageFramesInvalid, g_latencyFrames.load());
 		}
 
 		Counters next;
@@ -882,6 +1003,16 @@ namespace xr
 		}
 
 		surfaceReset();
+	}
+
+	void setPipelineLatency(double frames)
+	{
+		g_latencyFrames = frames;
+	}
+
+	void setDebugFakeViews(bool enabled)
+	{
+		g_fakeViews = enabled;
 	}
 
 	Stats getStats()

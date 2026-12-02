@@ -8,7 +8,8 @@
 namespace xr
 {
 	// Called on the OpenXR thread. type is "log", "state", "session" (JSON: eyeWidth, eyeHeight,
-	// refreshHz; once per session), "pose" (JSON, ~10 Hz) or "exited" (always last).
+	// refreshHz; once per session), "frame" (JSON view message for the page, every frame), "pose" (JSON, ~10 Hz)
+	// or "exited" (always last).
 	using EventFn = std::function<void(const std::string& type, const std::string& message)>;
 
 	struct Stats
@@ -29,6 +30,12 @@ namespace xr
 
 	// Stops and joins the thread. Blocks; only for addon teardown.
 	void shutdown();
+
+	// Page views are located this many display periods past each frame's predicted display time.
+	void setPipelineLatency(double frames);
+
+	// Debug: while the real views are invalid (headset asleep), send synthetic page views instead of none.
+	void setDebugFakeViews(bool enabled);
 
 	Stats getStats();
 }

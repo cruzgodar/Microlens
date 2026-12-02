@@ -2,7 +2,7 @@
 // injects the IWER bundle there before any page script runs.
 import { contextBridge, ipcRenderer, webFrame } from "electron";
 import pageScript from "../dist/xr-page.txt";
-import { bridgeKey, Channels, MainWorldBridge, PROTOCOL_VERSION, SessionInfoReply, XrStateMessage } from "./protocol";
+import { bridgeKey, Channels, MainWorldBridge, PortMessage, PROTOCOL_VERSION, SessionInfoReply, XrStateMessage } from "./protocol";
 
 const reply: SessionInfoReply = ipcRenderer.sendSync(Channels.sessionInfo);
 
@@ -13,6 +13,22 @@ if (reply.version !== PROTOCOL_VERSION || !reply.session)
 
 else
 {
+	let frameHandler: ((json: string) => void) | null = null;
+
+	ipcRenderer.on(Channels.port, (event, message: PortMessage) =>
+	{
+		if (message.version !== PROTOCOL_VERSION)
+		{
+			console.error(`[tidepool] preload: frame port protocol ${message.version}, expected ${PROTOCOL_VERSION}`);
+			return;
+		}
+
+		const port = event.ports[0];
+		port.onmessage = (frame) => frameHandler?.(frame.data);
+		port.start();
+	});
+	ipcRenderer.send(Channels.wantPort);
+
 	const bridge: MainWorldBridge = {
 		version: PROTOCOL_VERSION,
 		session: reply.session,
@@ -20,6 +36,10 @@ else
 		{
 			const message: XrStateMessage = { version: PROTOCOL_VERSION, state, detail };
 			ipcRenderer.send(Channels.xrState, message);
+		},
+		onFrame(handler)
+		{
+			frameHandler = handler;
 		},
 	};
 

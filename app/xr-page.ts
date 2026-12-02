@@ -5,10 +5,10 @@
 // layer report framebuffer = null instead, so the page draws straight into its canvas, which we stretch over the
 // whole (side-by-side, 2 x eye width) window for Electron to paint. No extra copy.
 //
-// Phase 3.1: frames are driven from window rAF with a fixed pose. Phase 3.2 replaces that with the headset's poses.
+// Each OpenXR frame's view message (pose + FOV per eye, predicted ahead; see FrameMessage) runs one page XR frame.
 import { HOST_VIEW_STRIDE, metaQuest3, XRDevice } from "iwer/host";
 import type { XRHostBackend, XRHostFrame, XRHostSwapchain, XRHostSwapchainOptions } from "iwer/host";
-import { bridgeKey, MainWorldBridge } from "./protocol";
+import { bridgeKey, FrameMessage, MainWorldBridge } from "./protocol";
 
 const bridge = (window as unknown as Record<string, MainWorldBridge>)[bridgeKey];
 const { eyeWidth, eyeHeight, refreshHz } = bridge.session;
@@ -226,21 +226,13 @@ function prepareLayer(): boolean
 	return true;
 }
 
-// --- frame driver (Phase 3.1: fixed pose from window rAF) ---
-
-const fixedFov = Math.PI / 4;
-const fixedViews = new Float32Array(2 * HOST_VIEW_STRIDE);
-for (let i = 0; i < 2; i++)
-{
-	const o = i * HOST_VIEW_STRIDE;
-	fixedViews.set([i === 0 ? -0.032 : 0.032, 0, 0, 0, 0, 0, 1, -fixedFov, fixedFov, fixedFov, -fixedFov], o);
-}
+// --- frame driver: one page XR frame per OpenXR frame, with that frame's predicted views ---
 
 const hostFrame: XRHostFrame = {
 	predictedDisplayTime: 0,
 	shouldRender: true,
 	viewCount: 2,
-	views: fixedViews,
+	views: new Float32Array(2 * HOST_VIEW_STRIDE),
 	localPose: new Float32Array([0, 0, 0, 0, 0, 0, 1]),
 	baseIsStage: false,
 	colorTexture: 1,
@@ -248,33 +240,55 @@ const hostFrame: XRHostFrame = {
 };
 
 let frames = 0;
+let aheadSum = 0;
+let runMsSum = 0;
+let lastFrameId = 0;
+let skippedIds = 0;
 let windowStart = performance.now();
 
-function drive(now: number): void
+bridge.onFrame((json: string) =>
 {
-	if (sessionActive && device.activeSession)
+	if (!sessionActive || !device.activeSession)
 	{
-		// The layer becomes active during the first frame, so that frame still renders off-screen.
-		prepareLayer();
-		hostFrame.predictedDisplayTime = now;
-		device.runHostFrame(hostFrame);
-		frames++;
+		return;
 	}
 
-	if (now - windowStart >= 1000)
-	{
-		if (frames > 0)
-		{
-			log(`XR frames: ${(frames * 1000 / (now - windowStart)).toFixed(1)}/s (fixed pose)`);
-		}
+	const message: FrameMessage = JSON.parse(json);
+	(hostFrame.views as Float32Array).set(message.views);
+	(hostFrame.localPose as Float32Array).set(message.local);
+	hostFrame.baseIsStage = message.stage;
 
-		frames = 0;
-		windowStart = now;
+	const start = performance.now();
+	hostFrame.predictedDisplayTime = start + message.aheadMs;
+
+	// The layer becomes active during the first frame, so that frame still renders off-screen.
+	prepareLayer();
+	device.runHostFrame(hostFrame);
+
+	frames++;
+	aheadSum += message.aheadMs;
+	runMsSum += performance.now() - start;
+	if (lastFrameId !== 0 && message.id > lastFrameId + 1)
+	{
+		skippedIds += message.id - lastFrameId - 1;
 	}
 
-	requestAnimationFrame(drive);
-}
+	lastFrameId = message.id;
+});
 
-requestAnimationFrame(drive);
+setInterval(() =>
+{
+	const now = performance.now();
+	if (frames > 0)
+	{
+		log(`XR frames: ${(frames * 1000 / (now - windowStart)).toFixed(1)}/s from headset poses, views ${aheadSum / frames >= 0 ? "" : "-"}${Math.abs(aheadSum / frames).toFixed(1)} ms ahead on arrival, page frame callbacks avg ${(runMsSum / frames).toFixed(2)} ms, OpenXR frames missed ${skippedIds}`);
+	}
+
+	frames = 0;
+	aheadSum = 0;
+	runMsSum = 0;
+	skippedIds = 0;
+	windowStart = now;
+}, 1000);
 
 log(`IWER ${device.version} installed in host mode (protocol ${bridge.version}); document.readyState ${document.readyState}, ${document.scripts.length} scripts in the DOM so far`);
