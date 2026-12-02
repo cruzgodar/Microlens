@@ -34,6 +34,18 @@ Researched 2026-12-01 against orchardxr/wivrn-macos v26.9.5 (released 2026-10-31
   hello_xr compiles its shaders at runtime (`newLibrary` from source), so we pass `/usr/bin/true` for
   `MetalTools_METAL_EXECUTABLE` / `MetalTools_METALLIB_EXECUTABLE`. Phase 1 won't need offline Metal shaders either.
 
+## Observed (Checkpoint 0.1 and hello_xr preflight)
+
+- Wired link works with the sideloaded 26.9 client over `adb reverse`; headset pose latency 0.8 to 1.6 ms.
+- Runtime `WiVRn v26.9`, system "Meta Quest 3 on WiVRn", PRIMARY_STEREO only, FOV mutable.
+- Recommended view size **2476 × 2594 per eye** (Phase 2 side-by-side window: 4952 × 2594). Max swapchain 16384².
+- Metal swapchain formats (MTLPixelFormat): 110 115 71 81 70 80; includes `BGRA8Unorm_sRGB` (81). No depth formats.
+- The server reports Touch Plus controller interaction profiles at session start.
+- hello_xr reached `FOCUSED` and exited cleanly (exit 0) on Enter.
+- Quest USB debugging prompt: the "allow access to files" notification is unrelated; the debugging dialog appeared
+  only after resetting developer mode / rebooting with the cable in. The adb key was regenerated (old one in
+  `~/.android/backup-2026-12-01/`).
+
 ## Rebuild
 
 ```sh
