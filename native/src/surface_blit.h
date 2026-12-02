@@ -58,6 +58,10 @@ std::string surfaceCopySelfTest(IOSurfaceRef surface);
 // Diagnostic: reads BGRA pixels at (x, y) on the CPU (locks the surface read-only). Returns r, g, b per point.
 std::vector<std::array<int, 3>> surfaceProbe(IOSurfaceRef surface, const std::vector<std::array<int, 2>>& points);
 
-// Reads the frame id the page stamped into the 8 bottom-left pixels (red = byte, green = 255 - byte, blue = 0x5A;
-// little-endian). Returns false if any pixel doesn't carry a valid tag.
+// Reads the frame id the page stamped into the 40 bottom-left pixels: one bit per pixel (black 0, white 1), bits
+// 0-31 the low 32 bits of the id, bits 32-39 a checksum. Returns false unless every pixel is clearly black or white
+// and the checksum matches. The id is the low 32 bits only.
 bool surfaceReadTag(IOSurfaceRef surface, uint64_t& id);
+
+// Diagnostic: the first bottom-left pixels as "(r,g,b) ..." for logging an unreadable tag.
+std::string surfaceDescribeTag(IOSurfaceRef surface);

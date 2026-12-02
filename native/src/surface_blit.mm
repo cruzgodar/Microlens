@@ -260,30 +260,66 @@ std::vector<std::array<int, 3>> surfaceProbe(IOSurfaceRef surface, const std::ve
 	return out;
 }
 
-bool surfaceReadTag(IOSurfaceRef surface, uint64_t& id)
+namespace
+{
+	const int tagBits = 40;
+}
+
+std::string surfaceDescribeTag(IOSurfaceRef surface)
 {
 	if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, nullptr) != kIOReturnSuccess)
+	{
+		return "lock failed";
+	}
+
+	const uint8_t* row = static_cast<const uint8_t*>(IOSurfaceGetBaseAddress(surface))
+		+ (IOSurfaceGetHeight(surface) - 1) * IOSurfaceGetBytesPerRow(surface);
+	std::string out;
+	for (int i = 0; i < 12; i++)
+	{
+		const uint8_t* px = row + i * 4;
+		char buf[32];
+		snprintf(buf, sizeof(buf), "%s(%d,%d,%d)", i == 0 ? "" : " ", px[2], px[1], px[0]);
+		out += buf;
+	}
+
+	IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, nullptr);
+	return out + " ...";
+}
+
+bool surfaceReadTag(IOSurfaceRef surface, uint64_t& id)
+{
+	if (IOSurfaceGetWidth(surface) < (size_t)tagBits || IOSurfaceLock(surface, kIOSurfaceLockReadOnly, nullptr) != kIOReturnSuccess)
 	{
 		return false;
 	}
 
 	const uint8_t* row = static_cast<const uint8_t*>(IOSurfaceGetBaseAddress(surface))
 		+ (IOSurfaceGetHeight(surface) - 1) * IOSurfaceGetBytesPerRow(surface);
-	bool ok = IOSurfaceGetWidth(surface) >= 8;
-	uint64_t value = 0;
-	for (int i = 0; i < 8 && ok; i++)
+	bool ok = true;
+	uint64_t bits = 0;
+	for (int i = 0; i < tagBits && ok; i++)
 	{
 		const uint8_t* px = row + i * 4; // BGRA
-		uint8_t r = px[2];
-		ok = px[1] == 255 - r && std::abs((int)px[0] - 0x5a) <= 1;
-		value |= (uint64_t)r << (8 * i);
+		bool black = px[0] < 48 && px[1] < 48 && px[2] < 48;
+		bool white = px[0] > 207 && px[1] > 207 && px[2] > 207;
+		ok = black || white;
+		bits |= (uint64_t)(white ? 1 : 0) << i;
 	}
 
 	IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, nullptr);
-	if (ok)
+	if (!ok)
 	{
-		id = value;
+		return false;
 	}
 
-	return ok;
+	uint32_t low = (uint32_t)(bits & 0xffffffffu);
+	uint8_t checksum = (uint8_t)((low & 255) ^ ((low >> 8) & 255) ^ ((low >> 16) & 255) ^ ((low >> 24) & 255) ^ 0xa5);
+	if ((uint8_t)(bits >> 32) != checksum)
+	{
+		return false;
+	}
+
+	id = low;
+	return true;
 }

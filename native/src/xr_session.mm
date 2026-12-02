@@ -729,9 +729,16 @@ namespace
 					{
 						logf("page frame without a frame id tag (normal before the page's XR session starts); submitting it with the current pose");
 					}
+
+					// Well into a run an untagged frame is unexpected: show what is in the tag pixels (about once a second).
+					if (c.tagUnreadable % 90 == 1 && s.frameId > 600)
+					{
+						logf("untagged page frame, bottom-left pixels (r,g,b): %s", surfaceDescribeTag(page.surface).c_str());
+					}
 				}
 
-				else if ((rendered = findSentPose(s, tag)) == nullptr)
+				else if ((rendered = findSentPose(s, (s.frameId & ~0xffffffffull) | tag)) == nullptr
+					&& (rendered = findSentPose(s, ((s.frameId & ~0xffffffffull) | tag) - (1ull << 32))) == nullptr)
 				{
 					c.tagUnmatched++;
 					if (g_loggedOnce.insert("tag-unmatched").second)
@@ -743,7 +750,7 @@ namespace
 
 				else
 				{
-					uint64_t age = s.frameId - tag;
+					uint64_t age = s.frameId - rendered->id;
 					c.tagMatched++;
 					c.tagAgeSum += age;
 					c.tagAgeMax = std::max(c.tagAgeMax, age);

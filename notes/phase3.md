@@ -153,3 +153,21 @@ first auto-click selector missed it. It now falls back to any visible leaf eleme
 and clicks it (the event bubbles to the handler). When nothing is found it logs XR-looking elements on the page.
 My run on `mandelbulb` (fake views): session started on the first attempt; WebGL2, 1000×1000 canvas taken over to
 4952×2594, antialias off, depth off; 90 XR frames/s, page frame callbacks ~0.8 ms.
+
+## Checkpoint 3.4, first run: mandelbulb jitter and lag
+
+User: works, but 1–2 big jitters per second when moving and what feels like 0.25–0.5 s of latency when turning.
+
+- Our log: `pose match: 0 ... untagged 90` every second: **no frame's tag was readable**, so every frame fell back
+  to the current pose (the 3.2 failure mode). Cause: WILSON sets `gl.drawingBufferColorSpace = "display-p3"`
+  (`scripts/wilson.js` ~3007), and Chromium converts the canvas to sRGB when compositing, which changes the tag's
+  exact byte values (pose-cube is sRGB and tagged fine).
+- Fix: the tag is now 40 pixels, one bit each, black or white (both survive P3 → sRGB unchanged): low 32 bits of
+  the frame id plus an 8-bit checksum; the reader requires every pixel clearly black or white and the checksum to
+  match. The addon matches the 32-bit id against the last 16 frames. Base layer log now includes
+  `drawingBufferColorSpace`; an unreadable tag deep into a run logs the raw pixels about once a second.
+- WiVRn headset stats for that run: 26–38 late/skipped frames per 10 s for the first ~20 s, then ~0 (pose-cube:
+  0). Encode 2.6 ms, present>decoded ~7.5 ms p50.
+- WILSON renders both eyes synchronously inside its XR frame callback with that frame's views (no progressive or
+  tiled rendering in XR), so it adds no frame latency of its own.
+- Diagnostic added: GL draw calls inside vs outside XR callbacks, and canvas size, in the page's per-second line.

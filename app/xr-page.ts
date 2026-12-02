@@ -219,18 +219,38 @@ function prepareLayer(): boolean
 
 		takeOverCanvas(gl.canvas);
 		const attributes = gl.getContextAttributes();
-		log(`base layer: ${typeof WebGL2RenderingContext !== "undefined" && gl instanceof WebGL2RenderingContext ? "WebGL2" : "WebGL1"}, framebuffer ${layer.framebufferWidth}x${layer.framebufferHeight}, antialias ${attributes?.antialias}, depth ${attributes?.depth}`);
+		const colorSpace = (gl as unknown as { drawingBufferColorSpace?: string }).drawingBufferColorSpace ?? "srgb";
+		log(`base layer: ${typeof WebGL2RenderingContext !== "undefined" && gl instanceof WebGL2RenderingContext ? "WebGL2" : "WebGL1"}, framebuffer ${layer.framebufferWidth}x${layer.framebufferHeight}, antialias ${attributes?.antialias}, depth ${attributes?.depth}, drawingBufferColorSpace ${colorSpace}; frame id tag ${tagBits} px`);
 		layerPatched = layer;
 	}
 
 	return true;
 }
 
-// --- frame id tag: 8 pixels in the bottom-left corner of the left eye ---
+// --- frame id tag: 40 pixels along the bottom-left edge of the left eye ---
 
-// Pixel i holds byte i of the frame id (little-endian) in red, its complement in green and 0x5A in blue, so the
-// addon can tell a real tag from page content. Drawn with scissored clears into the canvas after the page's frame.
-const tagMarker = 0x5a;
+// One bit per pixel, black (0) or white (1), so the tag survives Chromium's color conversion of non-sRGB canvases
+// (WILSON uses display-p3; black and white map to themselves). Bits 0-31: frame id (low 32 bits, LSB first);
+// bits 32-39: checksum = XOR of the id's 4 bytes, then XOR 0xA5. Drawn with scissored clears after the page's frame.
+const tagBits = 40;
+
+function tagBitsFor(id: number): boolean[]
+{
+	const low = id >>> 0;
+	const checksum = ((low & 255) ^ ((low >>> 8) & 255) ^ ((low >>> 16) & 255) ^ ((low >>> 24) & 255) ^ 0xa5) & 255;
+	const bits: boolean[] = [];
+	for (let i = 0; i < 32; i++)
+	{
+		bits.push(((low >>> i) & 1) === 1);
+	}
+
+	for (let i = 0; i < 8; i++)
+	{
+		bits.push(((checksum >>> i) & 1) === 1);
+	}
+
+	return bits;
+}
 
 function stampFrameId(id: number): void
 {
@@ -256,13 +276,12 @@ function stampFrameId(id: number): void
 	gl.enable(gl.SCISSOR_TEST);
 	gl.disable(gl.DITHER);
 	gl.colorMask(true, true, true, true);
-	let rest = id;
-	for (let i = 0; i < 8; i++)
+	const bits = tagBitsFor(id);
+	for (let i = 0; i < bits.length; i++)
 	{
-		const byte = rest % 256;
-		rest = Math.floor(rest / 256);
+		const v = bits[i] ? 1 : 0;
 		gl.scissor(i, 0, 1, 1);
-		gl.clearColor(byte / 255, (255 - byte) / 255, tagMarker / 255, 1);
+		gl.clearColor(v, v, v, 1);
 		gl.clear(gl.COLOR_BUFFER_BIT);
 	}
 
@@ -280,6 +299,47 @@ function stampFrameId(id: number): void
 	}
 
 	gl.bindFramebuffer(targetEnum, framebuffer);
+}
+
+// --- diagnostic: does the page draw inside its XR frame callbacks, or later (e.g. from window rAF)? ---
+
+let insideHostFrame = false;
+let drawsInside = 0;
+let drawsOutside = 0;
+let drawsWrapped: WebGLRenderingContext | WebGL2RenderingContext | null = null;
+
+function wrapDrawCalls(gl: WebGLRenderingContext | WebGL2RenderingContext): void
+{
+	if (drawsWrapped === gl)
+	{
+		return;
+	}
+
+	drawsWrapped = gl;
+	const target = gl as unknown as Record<string, (...args: unknown[]) => unknown>;
+	for (const name of ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced", "drawRangeElements", "clear"])
+	{
+		const original = target[name];
+		if (typeof original !== "function")
+		{
+			continue;
+		}
+
+		target[name] = function (this: unknown, ...args: unknown[])
+		{
+			if (insideHostFrame)
+			{
+				drawsInside++;
+			}
+
+			else
+			{
+				drawsOutside++;
+			}
+
+			return original.apply(this, args);
+		};
+	}
 }
 
 // --- frame driver: one page XR frame per OpenXR frame, with that frame's predicted views ---
@@ -319,7 +379,15 @@ bridge.onFrame((json: string) =>
 
 	// The layer becomes active during the first frame, so that frame still renders off-screen.
 	prepareLayer();
+	const layer = baseLayer();
+	if (layer)
+	{
+		wrapDrawCalls(layer.context);
+	}
+
+	insideHostFrame = true;
 	device.runHostFrame(hostFrame);
+	insideHostFrame = false;
 	stampFrameId(message.id);
 
 	frames++;
@@ -338,10 +406,13 @@ setInterval(() =>
 	const now = performance.now();
 	if (frames > 0)
 	{
-		log(`XR frames: ${(frames * 1000 / (now - windowStart)).toFixed(1)}/s from headset poses, views ${aheadSum / frames >= 0 ? "" : "-"}${Math.abs(aheadSum / frames).toFixed(1)} ms ahead on arrival, page frame callbacks avg ${(runMsSum / frames).toFixed(2)} ms, OpenXR frames missed ${skippedIds}`);
+		const canvas = canvasRestore?.canvas;
+		log(`XR frames: ${(frames * 1000 / (now - windowStart)).toFixed(1)}/s from headset poses, views ${aheadSum / frames >= 0 ? "" : "-"}${Math.abs(aheadSum / frames).toFixed(1)} ms ahead on arrival, page frame callbacks avg ${(runMsSum / frames).toFixed(2)} ms, OpenXR frames missed ${skippedIds}; GL draws inside XR callbacks ${drawsInside}, outside ${drawsOutside}; canvas ${canvas ? `${canvas.width}x${canvas.height}` : "?"}`);
 	}
 
 	frames = 0;
+	drawsInside = 0;
+	drawsOutside = 0;
 	aheadSum = 0;
 	runMsSum = 0;
 	skippedIds = 0;
