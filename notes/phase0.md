@@ -52,6 +52,14 @@ Researched 2026-12-01 against orchardxr/wivrn-macos v26.9.5 (released 2026-10-31
 - Server stats over USB: 90.0 fps per eye stream, HEVC encode p50 2.7 ms, network p50 0.7 ms, present>decoded
   p50 ~8 ms / p95 ~10 ms, render>display ~17.7 ms, 0 late frames, 0 IDR.
 
+## Checkpoint 0.3 (passed)
+
+- Controller grip poses track both hands; trigger input reaches the app. So the README's "no input forwarding" does
+  not affect OpenXR controllers, and Phase 4 can use the runtime's input (no Plan B needed for input).
+- The runtime binds `/interaction_profiles/oculus/touch_controller` (squeeze, menu, grip pose, haptic) and reports
+  Touch Plus devices. When the controllers go idle it switches to `XR_EXT_hand_interaction` and the Touch bindings
+  become "bound to nothing" until they wake; Phase 4 must handle `inputsourceschange` both ways.
+
 ## Runtime discovery gotcha
 
 Monado's IPC socket lives in `confstr(_CS_DARWIN_USER_TEMP_DIR)` + `wivrn/comp_ipc` (fork patch
