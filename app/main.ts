@@ -1,4 +1,4 @@
-// Electron main. Phase 1.2: run the addon's OpenXR frame loop (left eye red, right eye blue) until quit.
+// Electron main. Phase 1.4: run the addon's OpenXR frame loop (pose test scene) until quit; print the head pose.
 import { app } from "electron";
 import path from "node:path";
 import { log, logFilePath } from "./log";
@@ -18,8 +18,33 @@ interface HelloInfo
 
 interface XrEvent
 {
-	type: "log" | "state" | "exited";
+	type: "log" | "state" | "pose" | "exited";
 	message: string;
+}
+
+interface PoseMessage
+{
+	t: number;
+	p: [number, number, number];
+	q: [number, number, number, number];
+}
+
+// Yaw (about +Y, positive = turned left), pitch (about +X, positive = looking up), roll, in degrees.
+function eulerDegrees([x, y, z, w]: PoseMessage["q"]): [number, number, number]
+{
+	const deg = 180 / Math.PI;
+	const yaw = Math.atan2(2 * (w * y + x * z), 1 - 2 * (x * x + y * y));
+	const pitch = Math.asin(Math.max(-1, Math.min(1, 2 * (w * x - y * z))));
+	const roll = Math.atan2(2 * (w * z + x * y), 1 - 2 * (x * x + z * z));
+	return [yaw * deg, pitch * deg, roll * deg];
+}
+
+function formatPose(json: string): string
+{
+	const pose: PoseMessage = JSON.parse(json);
+	const [x, y, z] = pose.p.map((v) => (v >= 0 ? " " : "") + v.toFixed(3));
+	const [yaw, pitch, roll] = eulerDegrees(pose.q).map((v) => v.toFixed(1).padStart(6));
+	return `head x ${x}  y ${y}  z ${z} m   yaw ${yaw}  pitch ${pitch}  roll ${roll} deg`;
 }
 
 interface XrStats
@@ -89,6 +114,11 @@ function onXrEvent(event: XrEvent): void
 	if (event.type === "log")
 	{
 		log(`[xr] ${event.message}`);
+	}
+
+	else if (event.type === "pose")
+	{
+		log(`[pose] ${formatPose(event.message)}`);
 	}
 
 	else if (event.type === "exited")

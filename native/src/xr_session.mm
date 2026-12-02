@@ -1,9 +1,10 @@
-// OpenXR instance, session, swapchains and frame thread (Phase 1.2/1.3): clears the left eye red, the right blue.
+// OpenXR instance, session, swapchains and frame thread. Phase 1.4: draws the pose test scene with the located views.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
+#include "test_scene.h"
 #include "xr_session.h"
 #include "xr_util.h"
 
@@ -27,6 +28,7 @@ namespace
 		int32_t width = 0;
 		int32_t height = 0;
 		std::vector<id<MTLTexture>> images;
+		id<MTLTexture> depth = nil;
 	};
 
 	struct Session
@@ -37,9 +39,14 @@ namespace
 		XrSession session = XR_NULL_HANDLE;
 		XrSpace localSpace = XR_NULL_HANDLE;
 		XrSpace stageSpace = XR_NULL_HANDLE;
+		XrSpace viewSpace = XR_NULL_HANDLE;
 		id<MTLDevice> device = nil;
 		id<MTLCommandQueue> queue = nil;
 		Eye eyes[2];
+		TestScene scene;
+		float floorY = -1.6f; // LOCAL-space floor height; replaced by the STAGE origin once it is located
+		bool floorFromStage = false;
+		Clock::time_point lastPoseEmit {};
 		XrSessionState state = XR_SESSION_STATE_UNKNOWN;
 		bool sessionRunning = false;
 		bool exitRequested = false;
@@ -51,6 +58,7 @@ namespace
 		Clock::time_point windowStart = Clock::now();
 		uint64_t windowFrames = 0;
 		uint64_t windowDropped = 0;
+		uint64_t windowNoLayer = 0;
 		double windowWaitMs = 0;
 		XrTime lastDisplayTime = 0;
 	};
@@ -348,8 +356,26 @@ namespace
 				eye.images.push_back((__bridge id<MTLTexture>)img.texture);
 			}
 
+			MTLTextureDescriptor* dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+																						   width:(NSUInteger)eye.width
+																						  height:(NSUInteger)eye.height
+																					   mipmapped:NO];
+			dd.usage = MTLTextureUsageRenderTarget;
+			dd.storageMode = MTLStorageModePrivate;
+			eye.depth = [s.device newTextureWithDescriptor:dd];
 			logf("eye %d swapchain %dx%d, %u images", i, eye.width, eye.height, n);
 		}
+
+		std::string sceneError = testSceneInit(s.scene, s.device, (MTLPixelFormat)format);
+		if (!sceneError.empty())
+		{
+			logf("test scene: %s", sceneError.c_str());
+			setError(sceneError);
+			return false;
+		}
+
+		logf("test scene ready (shaders compiled at runtime); self-test: %s",
+			testSceneSelfTest(s.scene, s.device, s.queue, (MTLPixelFormat)format).c_str());
 
 		XrReferenceSpaceCreateInfo rs { XR_TYPE_REFERENCE_SPACE_CREATE_INFO };
 		rs.poseInReferenceSpace.orientation.w = 1;
@@ -361,6 +387,8 @@ namespace
 
 		rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
 		check(xrCreateReferenceSpace(s.session, &rs, &s.stageSpace), "xrCreateReferenceSpace(STAGE)");
+		rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+		check(xrCreateReferenceSpace(s.session, &rs, &s.viewSpace), "xrCreateReferenceSpace(VIEW)");
 		return true;
 	}
 
@@ -421,6 +449,64 @@ namespace
 		return true;
 	}
 
+	// The STAGE origin is on the floor, so its height in LOCAL is the floor height.
+	void updateFloor(Session& s, XrTime time)
+	{
+		if (s.stageSpace == XR_NULL_HANDLE)
+		{
+			return;
+		}
+
+		XrSpaceLocation loc { XR_TYPE_SPACE_LOCATION };
+		if (!check(xrLocateSpace(s.stageSpace, s.localSpace, time, &loc), "xrLocateSpace(STAGE in LOCAL)", true)
+			|| !(loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT))
+		{
+			return;
+		}
+
+		float y = loc.pose.position.y;
+		if (!s.floorFromStage || fabsf(y - s.floorY) > 0.05f)
+		{
+			logf("floor at y = %.3f m in LOCAL (from STAGE)", y);
+		}
+
+		s.floorY = y;
+		s.floorFromStage = true;
+	}
+
+	// Head pose (VIEW in LOCAL) to JS at about 10 Hz, as JSON: { t, p: [x, y, z], q: [x, y, z, w] }.
+	void emitPose(Session& s, XrTime time)
+	{
+		Clock::time_point now = Clock::now();
+		if (s.viewSpace == XR_NULL_HANDLE || now - s.lastPoseEmit < std::chrono::milliseconds(100))
+		{
+			return;
+		}
+
+		XrSpaceLocation loc { XR_TYPE_SPACE_LOCATION };
+		if (!check(xrLocateSpace(s.viewSpace, s.localSpace, time, &loc), "xrLocateSpace(VIEW in LOCAL)", true))
+		{
+			return;
+		}
+
+		if (!(loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
+		{
+			if (g_loggedOnce.insert("pose-invalid").second)
+			{
+				logf("head pose not valid yet (headset asleep or not worn?); no pose output until it is");
+			}
+
+			return;
+		}
+
+		s.lastPoseEmit = now;
+		const XrPosef& p = loc.pose;
+		char buf[256];
+		snprintf(buf, sizeof(buf), "{\"t\":%lld,\"p\":[%.4f,%.4f,%.4f],\"q\":[%.5f,%.5f,%.5f,%.5f]}", (long long)time,
+			p.position.x, p.position.y, p.position.z, p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w);
+		emit("pose", buf);
+	}
+
 	void renderFrame(Session& s, Counters& c)
 	{
 		XrFrameState fs { XR_TYPE_FRAME_STATE };
@@ -446,6 +532,9 @@ namespace
 
 		if (fs.shouldRender)
 		{
+			updateFloor(s, fs.predictedDisplayTime);
+			emitPose(s, fs.predictedDisplayTime);
+
 			XrViewLocateInfo li { XR_TYPE_VIEW_LOCATE_INFO };
 			li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
 			li.displayTime = fs.predictedDisplayTime;
@@ -477,18 +566,10 @@ namespace
 					id<MTLCommandBuffer> cb = [s.queue commandBuffer];
 					for (int i = 0; i < 2; i++)
 					{
-						if (!acquired[i])
+						if (acquired[i])
 						{
-							continue;
+							testSceneDraw(s.scene, cb, s.eyes[i].images[index[i]], s.eyes[i].depth, views[i], s.floorY);
 						}
-
-						MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-						rp.colorAttachments[0].texture = s.eyes[i].images[index[i]];
-						rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-						rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-						rp.colorAttachments[0].clearColor = i == 0 ? MTLClearColorMake(1, 0, 0, 1) : MTLClearColorMake(0, 0, 1, 1);
-						id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-						[enc endEncoding];
 					}
 
 					[cb commit];
@@ -518,6 +599,11 @@ namespace
 					layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&layer));
 				}
 			}
+		}
+
+		if (layers.empty())
+		{
+			c.windowNoLayer++;
 		}
 
 		XrFrameEndInfo ei { XR_TYPE_FRAME_END_INFO };
@@ -569,23 +655,30 @@ namespace
 
 		if (s.sessionRunning)
 		{
-			logf("frames: %.1f fps, submitted %llu, dropped %llu (+%llu), xrWaitFrame avg %.2f ms, state %s", fps,
-				(unsigned long long)submitted, (unsigned long long)dropped, (unsigned long long)c.windowDropped, waitMs,
-				sessionStateString(s.state).c_str());
+			logf("frames: %.1f fps, submitted %llu, dropped %llu (+%llu), without image %llu, xrWaitFrame avg %.2f ms, state %s",
+				fps, (unsigned long long)submitted, (unsigned long long)dropped, (unsigned long long)c.windowDropped,
+				(unsigned long long)c.windowNoLayer, waitMs, sessionStateString(s.state).c_str());
 		}
 
-		c = Counters { Clock::now(), 0, 0, 0, c.lastDisplayTime };
+		c = Counters { Clock::now(), 0, 0, 0, 0, c.lastDisplayTime };
 	}
 
 	void teardown(Session& s)
 	{
+		s.scene = TestScene {};
 		for (Eye& eye : s.eyes)
 		{
 			eye.images.clear();
+			eye.depth = nil;
 			if (eye.swapchain != XR_NULL_HANDLE)
 			{
 				check(xrDestroySwapchain(eye.swapchain), "xrDestroySwapchain");
 			}
+		}
+
+		if (s.viewSpace != XR_NULL_HANDLE)
+		{
+			check(xrDestroySpace(s.viewSpace), "xrDestroySpace(VIEW)");
 		}
 
 		if (s.stageSpace != XR_NULL_HANDLE)

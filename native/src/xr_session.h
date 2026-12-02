@@ -7,7 +7,7 @@
 
 namespace xr
 {
-	// Called on the OpenXR thread. type is "log", "state" or "exited" (always last).
+	// Called on the OpenXR thread. type is "log", "state", "pose" (JSON, ~10 Hz) or "exited" (always last).
 	using EventFn = std::function<void(const std::string& type, const std::string& message)>;
 
 	struct Stats

@@ -69,7 +69,8 @@ static Napi::Value Hello(const Napi::CallbackInfo& info)
 
 using XrEventPair = std::pair<std::string, std::string>;
 
-// start(onEvent): onEvent({ type, message }) is called on the JS thread for "log", "state" and finally "exited".
+// start(onEvent): onEvent({ type, message }) is called on the JS thread for "log", "state", "pose" and finally
+// "exited".
 // Returns false if the OpenXR thread is already running.
 static Napi::Value Start(const Napi::CallbackInfo& info)
 {

@@ -7,7 +7,8 @@
 			"target_name": "tidepool_xr",
 			"sources": [
 				"src/addon.mm",
-				"src/xr_session.mm"
+				"src/xr_session.mm",
+				"src/test_scene.mm"
 			],
 			"include_dirs": [
 				"<!(node -p \"require('node-addon-api').include_dir\")",
