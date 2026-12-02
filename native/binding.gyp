@@ -6,7 +6,8 @@
 		{
 			"target_name": "tidepool_xr",
 			"sources": [
-				"src/addon.mm"
+				"src/addon.mm",
+				"src/xr_session.mm"
 			],
 			"include_dirs": [
 				"<!(node -p \"require('node-addon-api').include_dir\")",
@@ -26,6 +27,9 @@
 				"CLANG_ENABLE_OBJC_ARC": "YES",
 				"CLANG_CXX_LANGUAGE_STANDARD": "c++20",
 				"GCC_ENABLE_CPP_EXCEPTIONS": "YES",
+				"OTHER_CPLUSPLUSFLAGS": [
+					"-Wno-missing-field-initializers"
+				],
 				"OTHER_LDFLAGS": [
 					"-Wl,-rpath,<(openxr_dir)/lib"
 				]

@@ -1,0 +1,742 @@
+// OpenXR instance, session, swapchains and frame thread (Phase 1.2/1.3): clears the left eye red, the right blue.
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+
+#include "xr_session.h"
+#include "xr_util.h"
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstring>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <vector>
+
+namespace
+{
+	using Clock = std::chrono::steady_clock;
+
+	struct Eye
+	{
+		XrSwapchain swapchain = XR_NULL_HANDLE;
+		int32_t width = 0;
+		int32_t height = 0;
+		std::vector<id<MTLTexture>> images;
+	};
+
+	struct Session
+	{
+		XrInstance instance = XR_NULL_HANDLE;
+		XrDebugUtilsMessengerEXT messenger = XR_NULL_HANDLE;
+		XrSystemId system = XR_NULL_SYSTEM_ID;
+		XrSession session = XR_NULL_HANDLE;
+		XrSpace localSpace = XR_NULL_HANDLE;
+		XrSpace stageSpace = XR_NULL_HANDLE;
+		id<MTLDevice> device = nil;
+		id<MTLCommandQueue> queue = nil;
+		Eye eyes[2];
+		XrSessionState state = XR_SESSION_STATE_UNKNOWN;
+		bool sessionRunning = false;
+		bool exitRequested = false;
+	};
+
+	// Per-second frame statistics, owned by the OpenXR thread.
+	struct Counters
+	{
+		Clock::time_point windowStart = Clock::now();
+		uint64_t windowFrames = 0;
+		uint64_t windowDropped = 0;
+		double windowWaitMs = 0;
+		XrTime lastDisplayTime = 0;
+	};
+
+	std::mutex g_mutex; // guards g_stats
+	xr::Stats g_stats;
+	xr::EventFn g_emit; // set before the thread starts, cleared by the thread as it exits
+	std::thread g_thread;
+	std::atomic<bool> g_running { false };
+	std::atomic<bool> g_stopRequested { false };
+	std::set<std::string> g_loggedOnce; // OpenXR thread only
+
+	void emit(const std::string& type, const std::string& message)
+	{
+		if (g_emit)
+		{
+			g_emit(type, message);
+		}
+	}
+
+	__attribute__((format(printf, 1, 2))) void logf(const char* fmt, ...)
+	{
+		char buf[1024];
+		va_list args;
+		va_start(args, fmt);
+		vsnprintf(buf, sizeof(buf), fmt, args);
+		va_end(args);
+		emit("log", buf);
+	}
+
+	void setError(const std::string& error)
+	{
+		std::lock_guard<std::mutex> lock(g_mutex);
+		g_stats.lastError = error;
+	}
+
+	// Logs every call's result. Per-frame calls log each distinct result once (lastError keeps the latest failure).
+	bool check(XrResult r, const char* what, bool perFrame = false)
+	{
+		bool ok = XR_SUCCEEDED(r);
+		bool firstOfKind = g_loggedOnce.insert(std::string(what) + "=" + resultString(r)).second;
+		if (!perFrame || firstOfKind)
+		{
+			logf("%s: %s%s", what, resultString(r).c_str(), perFrame ? " (first occurrence)" : "");
+		}
+
+		if (!ok)
+		{
+			setError(std::string(what) + ": " + resultString(r));
+		}
+
+		return ok;
+	}
+
+	const char* pixelFormatName(int64_t f)
+	{
+		switch (f)
+		{
+			case MTLPixelFormatRGBA8Unorm: return "RGBA8Unorm";
+			case MTLPixelFormatRGBA8Unorm_sRGB: return "RGBA8Unorm_sRGB";
+			case MTLPixelFormatBGRA8Unorm: return "BGRA8Unorm";
+			case MTLPixelFormatBGRA8Unorm_sRGB: return "BGRA8Unorm_sRGB";
+			case MTLPixelFormatRGB10A2Unorm: return "RGB10A2Unorm";
+			case MTLPixelFormatRGBA16Unorm: return "RGBA16Unorm";
+			case MTLPixelFormatRGBA16Float: return "RGBA16Float";
+			case MTLPixelFormatDepth32Float: return "Depth32Float";
+			default: return "?";
+		}
+	}
+
+	XRAPI_ATTR XrBool32 XRAPI_CALL debugCallback(XrDebugUtilsMessageSeverityFlagsEXT severity,
+		XrDebugUtilsMessageTypeFlagsEXT, const XrDebugUtilsMessengerCallbackDataEXT* data, void*)
+	{
+		const char* level = (severity & XR_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) ? "error"
+			: (severity & XR_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)             ? "warning"
+																						: "info";
+		logf("[runtime %s] %s: %s", level, data->functionName ? data->functionName : "", data->message);
+		return XR_FALSE;
+	}
+
+	bool createInstance(Session& s)
+	{
+		uint32_t count = 0;
+		if (!check(xrEnumerateInstanceExtensionProperties(nullptr, 0, &count, nullptr), "xrEnumerateInstanceExtensionProperties"))
+		{
+			return false;
+		}
+
+		std::vector<XrExtensionProperties> props(count, XrExtensionProperties { XR_TYPE_EXTENSION_PROPERTIES });
+		xrEnumerateInstanceExtensionProperties(nullptr, count, &count, props.data());
+		bool haveMetal = false;
+		bool haveDebug = false;
+		for (const XrExtensionProperties& p : props)
+		{
+			haveMetal |= strcmp(p.extensionName, XR_KHR_METAL_ENABLE_EXTENSION_NAME) == 0;
+			haveDebug |= strcmp(p.extensionName, XR_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0;
+		}
+
+		if (!haveMetal)
+		{
+			logf("runtime lacks %s", XR_KHR_METAL_ENABLE_EXTENSION_NAME);
+			setError("no XR_KHR_metal_enable");
+			return false;
+		}
+
+		std::vector<const char*> extensions = { XR_KHR_METAL_ENABLE_EXTENSION_NAME };
+		if (haveDebug)
+		{
+			extensions.push_back(XR_EXT_DEBUG_UTILS_EXTENSION_NAME);
+		}
+
+		XrInstanceCreateInfo info { XR_TYPE_INSTANCE_CREATE_INFO };
+		strncpy(info.applicationInfo.applicationName, "tidepool", XR_MAX_APPLICATION_NAME_SIZE);
+		strncpy(info.applicationInfo.engineName, "tidepool", XR_MAX_ENGINE_NAME_SIZE);
+		info.applicationInfo.applicationVersion = 1;
+		info.applicationInfo.apiVersion = XR_API_VERSION_1_1;
+		info.enabledExtensionCount = (uint32_t)extensions.size();
+		info.enabledExtensionNames = extensions.data();
+
+		XrResult r = xrCreateInstance(&info, &s.instance);
+		if (r == XR_ERROR_API_VERSION_UNSUPPORTED)
+		{
+			logf("xrCreateInstance(1.1): %s, retrying with 1.0", resultString(r).c_str());
+			info.applicationInfo.apiVersion = XR_API_VERSION_1_0;
+			r = xrCreateInstance(&info, &s.instance);
+		}
+
+		if (!check(r, "xrCreateInstance"))
+		{
+			return false;
+		}
+
+		XrInstanceProperties ip { XR_TYPE_INSTANCE_PROPERTIES };
+		if (check(xrGetInstanceProperties(s.instance, &ip), "xrGetInstanceProperties"))
+		{
+			logf("runtime %s %s, API %s, debug_utils %s", ip.runtimeName, versionString(ip.runtimeVersion).c_str(),
+				versionString(info.applicationInfo.apiVersion).c_str(), haveDebug ? "on" : "unavailable");
+		}
+
+		if (haveDebug)
+		{
+			PFN_xrCreateDebugUtilsMessengerEXT create = nullptr;
+			xrGetInstanceProcAddr(s.instance, "xrCreateDebugUtilsMessengerEXT", (PFN_xrVoidFunction*)&create);
+			XrDebugUtilsMessengerCreateInfoEXT di { XR_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT };
+			di.messageSeverities = XR_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT | XR_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT
+				| XR_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+			di.messageTypes = XR_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | XR_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT
+				| XR_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT | XR_DEBUG_UTILS_MESSAGE_TYPE_CONFORMANCE_BIT_EXT;
+			di.userCallback = debugCallback;
+			if (create)
+			{
+				check(create(s.instance, &di, &s.messenger), "xrCreateDebugUtilsMessengerEXT");
+			}
+		}
+
+		return true;
+	}
+
+	bool createSystem(Session& s)
+	{
+		XrSystemGetInfo gi { XR_TYPE_SYSTEM_GET_INFO };
+		gi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+		XrResult r = xrGetSystem(s.instance, &gi, &s.system);
+		if (r == XR_ERROR_FORM_FACTOR_UNAVAILABLE)
+		{
+			logf("xrGetSystem: %s (is the headset connected to WiVRn?)", resultString(r).c_str());
+		}
+
+		if (!check(r, "xrGetSystem"))
+		{
+			return false;
+		}
+
+		XrSystemProperties sp { XR_TYPE_SYSTEM_PROPERTIES };
+		if (check(xrGetSystemProperties(s.instance, s.system, &sp), "xrGetSystemProperties"))
+		{
+			logf("system \"%s\", max swapchain %ux%u, max layers %u, tracking orientation %s position %s", sp.systemName,
+				sp.graphicsProperties.maxSwapchainImageWidth, sp.graphicsProperties.maxSwapchainImageHeight,
+				sp.graphicsProperties.maxLayerCount, sp.trackingProperties.orientationTracking ? "yes" : "no",
+				sp.trackingProperties.positionTracking ? "yes" : "no");
+		}
+
+		uint32_t count = 0;
+		check(xrEnumerateViewConfigurations(s.instance, s.system, 0, &count, nullptr), "xrEnumerateViewConfigurations");
+		std::vector<XrViewConfigurationType> configs(count);
+		xrEnumerateViewConfigurations(s.instance, s.system, count, &count, configs.data());
+		bool stereo = false;
+		for (XrViewConfigurationType c : configs)
+		{
+			stereo |= c == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+		}
+
+		logf("%u view configurations, PRIMARY_STEREO %s", count, stereo ? "available" : "MISSING");
+		if (!stereo)
+		{
+			setError("no PRIMARY_STEREO");
+			return false;
+		}
+
+		XrViewConfigurationView views[2] = { { XR_TYPE_VIEW_CONFIGURATION_VIEW }, { XR_TYPE_VIEW_CONFIGURATION_VIEW } };
+		if (!check(xrEnumerateViewConfigurationViews(s.instance, s.system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &count, views),
+				"xrEnumerateViewConfigurationViews"))
+		{
+			return false;
+		}
+
+		for (int i = 0; i < 2; i++)
+		{
+			s.eyes[i].width = (int32_t)views[i].recommendedImageRectWidth;
+			s.eyes[i].height = (int32_t)views[i].recommendedImageRectHeight;
+			logf("view %d: recommended %ux%u, max %ux%u, samples %u", i, views[i].recommendedImageRectWidth,
+				views[i].recommendedImageRectHeight, views[i].maxImageRectWidth, views[i].maxImageRectHeight,
+				views[i].recommendedSwapchainSampleCount);
+		}
+
+		return true;
+	}
+
+	bool createSession(Session& s)
+	{
+		PFN_xrGetMetalGraphicsRequirementsKHR getReqs = nullptr;
+		if (!check(xrGetInstanceProcAddr(s.instance, "xrGetMetalGraphicsRequirementsKHR", (PFN_xrVoidFunction*)&getReqs),
+				"xrGetInstanceProcAddr(xrGetMetalGraphicsRequirementsKHR)"))
+		{
+			return false;
+		}
+
+		XrGraphicsRequirementsMetalKHR reqs { XR_TYPE_GRAPHICS_REQUIREMENTS_METAL_KHR };
+		if (!check(getReqs(s.instance, s.system, &reqs), "xrGetMetalGraphicsRequirementsKHR"))
+		{
+			return false;
+		}
+
+		s.device = (__bridge id<MTLDevice>)reqs.metalDevice;
+		if (!s.device)
+		{
+			logf("runtime named no MTLDevice");
+			setError("no MTLDevice");
+			return false;
+		}
+
+		s.queue = [s.device newCommandQueue];
+		logf("Metal device from runtime: %s", s.device.name.UTF8String);
+
+		XrGraphicsBindingMetalKHR binding { XR_TYPE_GRAPHICS_BINDING_METAL_KHR };
+		binding.commandQueue = (__bridge void*)s.queue;
+		XrSessionCreateInfo si { XR_TYPE_SESSION_CREATE_INFO };
+		si.next = &binding;
+		si.systemId = s.system;
+		if (!check(xrCreateSession(s.instance, &si, &s.session), "xrCreateSession"))
+		{
+			return false;
+		}
+
+		uint32_t count = 0;
+		check(xrEnumerateSwapchainFormats(s.session, 0, &count, nullptr), "xrEnumerateSwapchainFormats");
+		std::vector<int64_t> formats(count);
+		xrEnumerateSwapchainFormats(s.session, count, &count, formats.data());
+		std::string list;
+		int64_t format = count > 0 ? formats[0] : 0;
+		for (int64_t f : formats)
+		{
+			list += std::to_string(f) + " " + pixelFormatName(f) + ", ";
+			if (f == MTLPixelFormatBGRA8Unorm_sRGB)
+			{
+				format = f;
+			}
+		}
+
+		logf("swapchain formats: %s chosen %lld %s", list.c_str(), (long long)format, pixelFormatName(format));
+
+		for (int i = 0; i < 2; i++)
+		{
+			Eye& eye = s.eyes[i];
+			XrSwapchainCreateInfo ci { XR_TYPE_SWAPCHAIN_CREATE_INFO };
+			ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+			ci.format = format;
+			ci.sampleCount = 1;
+			ci.width = (uint32_t)eye.width;
+			ci.height = (uint32_t)eye.height;
+			ci.faceCount = 1;
+			ci.arraySize = 1;
+			ci.mipCount = 1;
+			if (!check(xrCreateSwapchain(s.session, &ci, &eye.swapchain), "xrCreateSwapchain"))
+			{
+				return false;
+			}
+
+			uint32_t n = 0;
+			check(xrEnumerateSwapchainImages(eye.swapchain, 0, &n, nullptr), "xrEnumerateSwapchainImages");
+			std::vector<XrSwapchainImageMetalKHR> images(n, XrSwapchainImageMetalKHR { XR_TYPE_SWAPCHAIN_IMAGE_METAL_KHR });
+			xrEnumerateSwapchainImages(eye.swapchain, n, &n, (XrSwapchainImageBaseHeader*)images.data());
+			for (const XrSwapchainImageMetalKHR& img : images)
+			{
+				eye.images.push_back((__bridge id<MTLTexture>)img.texture);
+			}
+
+			logf("eye %d swapchain %dx%d, %u images", i, eye.width, eye.height, n);
+		}
+
+		XrReferenceSpaceCreateInfo rs { XR_TYPE_REFERENCE_SPACE_CREATE_INFO };
+		rs.poseInReferenceSpace.orientation.w = 1;
+		rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+		if (!check(xrCreateReferenceSpace(s.session, &rs, &s.localSpace), "xrCreateReferenceSpace(LOCAL)"))
+		{
+			return false;
+		}
+
+		rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
+		check(xrCreateReferenceSpace(s.session, &rs, &s.stageSpace), "xrCreateReferenceSpace(STAGE)");
+		return true;
+	}
+
+	void setState(const std::string& state)
+	{
+		std::lock_guard<std::mutex> lock(g_mutex);
+		g_stats.state = state;
+	}
+
+	// Returns false when the thread should exit.
+	bool pollEvents(Session& s)
+	{
+		XrEventDataBuffer ev { XR_TYPE_EVENT_DATA_BUFFER };
+		while (xrPollEvent(s.instance, &ev) == XR_SUCCESS)
+		{
+			if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED)
+			{
+				auto* e = reinterpret_cast<XrEventDataSessionStateChanged*>(&ev);
+				std::string name = sessionStateString(e->state);
+				logf("session state %s -> %s", sessionStateString(s.state).c_str(), name.c_str());
+				s.state = e->state;
+				setState(name);
+				emit("state", name);
+
+				if (e->state == XR_SESSION_STATE_READY)
+				{
+					XrSessionBeginInfo bi { XR_TYPE_SESSION_BEGIN_INFO };
+					bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+					s.sessionRunning = check(xrBeginSession(s.session, &bi), "xrBeginSession");
+				}
+
+				else if (e->state == XR_SESSION_STATE_STOPPING)
+				{
+					check(xrEndSession(s.session), "xrEndSession");
+					s.sessionRunning = false;
+				}
+
+				else if (e->state == XR_SESSION_STATE_EXITING || e->state == XR_SESSION_STATE_LOSS_PENDING)
+				{
+					return false;
+				}
+			}
+
+			else if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING)
+			{
+				logf("instance loss pending");
+				return false;
+			}
+
+			else if (g_loggedOnce.insert("event:" + std::to_string(ev.type)).second)
+			{
+				logf("event type %d (first occurrence)", ev.type);
+			}
+
+			ev = { XR_TYPE_EVENT_DATA_BUFFER };
+		}
+
+		return true;
+	}
+
+	void renderFrame(Session& s, Counters& c)
+	{
+		XrFrameState fs { XR_TYPE_FRAME_STATE };
+		XrFrameWaitInfo wi { XR_TYPE_FRAME_WAIT_INFO };
+		Clock::time_point waitStart = Clock::now();
+		if (!check(xrWaitFrame(s.session, &wi, &fs), "xrWaitFrame", true))
+		{
+			return;
+		}
+
+		c.windowWaitMs += std::chrono::duration<double, std::milli>(Clock::now() - waitStart).count();
+
+		XrFrameBeginInfo bi { XR_TYPE_FRAME_BEGIN_INFO };
+		if (!check(xrBeginFrame(s.session, &bi), "xrBeginFrame", true))
+		{
+			return;
+		}
+
+		XrCompositionLayerProjectionView projViews[2] = { { XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW },
+			{ XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW } };
+		XrCompositionLayerProjection layer { XR_TYPE_COMPOSITION_LAYER_PROJECTION };
+		std::vector<XrCompositionLayerBaseHeader*> layers;
+
+		if (fs.shouldRender)
+		{
+			XrViewLocateInfo li { XR_TYPE_VIEW_LOCATE_INFO };
+			li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+			li.displayTime = fs.predictedDisplayTime;
+			li.space = s.localSpace;
+			XrViewState vs { XR_TYPE_VIEW_STATE };
+			XrView views[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } };
+			uint32_t n = 0;
+			bool located = check(xrLocateViews(s.session, &li, &vs, 2, &n, views), "xrLocateViews", true);
+			bool valid = located && n == 2 && (vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT);
+
+			if (valid)
+			{
+				uint32_t index[2] = { 0, 0 };
+				bool acquired[2] = { false, false };
+				for (int i = 0; i < 2; i++)
+				{
+					XrSwapchainImageAcquireInfo ai { XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
+					acquired[i] = check(xrAcquireSwapchainImage(s.eyes[i].swapchain, &ai, &index[i]), "xrAcquireSwapchainImage", true);
+					XrSwapchainImageWaitInfo swi { XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
+					swi.timeout = XR_INFINITE_DURATION;
+					if (acquired[i])
+					{
+						check(xrWaitSwapchainImage(s.eyes[i].swapchain, &swi), "xrWaitSwapchainImage", true);
+					}
+				}
+
+				@autoreleasepool
+				{
+					id<MTLCommandBuffer> cb = [s.queue commandBuffer];
+					for (int i = 0; i < 2; i++)
+					{
+						if (!acquired[i])
+						{
+							continue;
+						}
+
+						MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+						rp.colorAttachments[0].texture = s.eyes[i].images[index[i]];
+						rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+						rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+						rp.colorAttachments[0].clearColor = i == 0 ? MTLClearColorMake(1, 0, 0, 1) : MTLClearColorMake(0, 0, 1, 1);
+						id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+						[enc endEncoding];
+					}
+
+					[cb commit];
+				}
+
+				for (int i = 0; i < 2; i++)
+				{
+					if (!acquired[i])
+					{
+						continue;
+					}
+
+					XrSwapchainImageReleaseInfo ri { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+					check(xrReleaseSwapchainImage(s.eyes[i].swapchain, &ri), "xrReleaseSwapchainImage", true);
+					projViews[i].pose = views[i].pose;
+					projViews[i].fov = views[i].fov;
+					projViews[i].subImage.swapchain = s.eyes[i].swapchain;
+					projViews[i].subImage.imageRect = { { 0, 0 }, { s.eyes[i].width, s.eyes[i].height } };
+					projViews[i].subImage.imageArrayIndex = 0;
+				}
+
+				if (acquired[0] && acquired[1])
+				{
+					layer.space = s.localSpace;
+					layer.viewCount = 2;
+					layer.views = projViews;
+					layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&layer));
+				}
+			}
+		}
+
+		XrFrameEndInfo ei { XR_TYPE_FRAME_END_INFO };
+		ei.displayTime = fs.predictedDisplayTime;
+		ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+		ei.layerCount = (uint32_t)layers.size();
+		ei.layers = layers.data();
+		if (!check(xrEndFrame(s.session, &ei), "xrEndFrame", true))
+		{
+			return;
+		}
+
+		// A display time more than 1.5 periods after the last one means frames were skipped.
+		if (c.lastDisplayTime != 0 && fs.predictedDisplayPeriod > 0)
+		{
+			double periods = (double)(fs.predictedDisplayTime - c.lastDisplayTime) / (double)fs.predictedDisplayPeriod;
+			if (periods > 1.5)
+			{
+				c.windowDropped += (uint64_t)std::llround(periods) - 1;
+			}
+		}
+
+		c.lastDisplayTime = fs.predictedDisplayTime;
+		c.windowFrames++;
+
+		std::lock_guard<std::mutex> lock(g_mutex);
+		g_stats.framesSubmitted++;
+	}
+
+	void reportStats(Session& s, Counters& c)
+	{
+		double elapsed = std::chrono::duration<double>(Clock::now() - c.windowStart).count();
+		if (elapsed < 1.0)
+		{
+			return;
+		}
+
+		double fps = c.windowFrames / elapsed;
+		double waitMs = c.windowFrames > 0 ? c.windowWaitMs / c.windowFrames : 0;
+		uint64_t submitted;
+		uint64_t dropped;
+		{
+			std::lock_guard<std::mutex> lock(g_mutex);
+			g_stats.fps = fps;
+			g_stats.framesDropped += c.windowDropped;
+			submitted = g_stats.framesSubmitted;
+			dropped = g_stats.framesDropped;
+		}
+
+		if (s.sessionRunning)
+		{
+			logf("frames: %.1f fps, submitted %llu, dropped %llu (+%llu), xrWaitFrame avg %.2f ms, state %s", fps,
+				(unsigned long long)submitted, (unsigned long long)dropped, (unsigned long long)c.windowDropped, waitMs,
+				sessionStateString(s.state).c_str());
+		}
+
+		c = Counters { Clock::now(), 0, 0, 0, c.lastDisplayTime };
+	}
+
+	void teardown(Session& s)
+	{
+		for (Eye& eye : s.eyes)
+		{
+			eye.images.clear();
+			if (eye.swapchain != XR_NULL_HANDLE)
+			{
+				check(xrDestroySwapchain(eye.swapchain), "xrDestroySwapchain");
+			}
+		}
+
+		if (s.stageSpace != XR_NULL_HANDLE)
+		{
+			check(xrDestroySpace(s.stageSpace), "xrDestroySpace(STAGE)");
+		}
+
+		if (s.localSpace != XR_NULL_HANDLE)
+		{
+			check(xrDestroySpace(s.localSpace), "xrDestroySpace(LOCAL)");
+		}
+
+		if (s.session != XR_NULL_HANDLE)
+		{
+			check(xrDestroySession(s.session), "xrDestroySession");
+		}
+
+		if (s.messenger != XR_NULL_HANDLE)
+		{
+			PFN_xrDestroyDebugUtilsMessengerEXT destroy = nullptr;
+			xrGetInstanceProcAddr(s.instance, "xrDestroyDebugUtilsMessengerEXT", (PFN_xrVoidFunction*)&destroy);
+			if (destroy)
+			{
+				destroy(s.messenger);
+			}
+		}
+
+		if (s.instance != XR_NULL_HANDLE)
+		{
+			check(xrDestroyInstance(s.instance), "xrDestroyInstance");
+		}
+
+		s.queue = nil;
+		s.device = nil;
+	}
+
+	void threadMain()
+	{
+		@autoreleasepool
+		{
+			Session s;
+			Counters c;
+			Clock::time_point stopDeadline {};
+
+			if (createInstance(s) && createSystem(s) && createSession(s))
+			{
+				logf("frame thread running");
+				while (true)
+				{
+					if (!pollEvents(s))
+					{
+						break;
+					}
+
+					if (g_stopRequested && !s.exitRequested)
+					{
+						s.exitRequested = true;
+						stopDeadline = Clock::now() + std::chrono::seconds(3);
+						if (s.sessionRunning)
+						{
+							check(xrRequestExitSession(s.session), "xrRequestExitSession");
+						}
+
+						else
+						{
+							break;
+						}
+					}
+
+					if (s.exitRequested && Clock::now() > stopDeadline)
+					{
+						logf("session did not exit within 3 s, tearing down anyway");
+						break;
+					}
+
+					if (s.sessionRunning)
+					{
+						renderFrame(s, c);
+					}
+
+					else
+					{
+						std::this_thread::sleep_for(std::chrono::milliseconds(10));
+					}
+
+					reportStats(s, c);
+				}
+			}
+
+			teardown(s);
+		}
+
+		std::string error;
+		{
+			std::lock_guard<std::mutex> lock(g_mutex);
+			g_stats.running = false;
+			error = g_stats.lastError;
+		}
+
+		logf("frame thread exited%s%s", error.empty() ? "" : ", last error: ", error.c_str());
+		emit("exited", error);
+		g_emit = nullptr;
+		g_running = false;
+	}
+}
+
+namespace xr
+{
+	bool start(EventFn emitFn)
+	{
+		if (g_running)
+		{
+			return false;
+		}
+
+		if (g_thread.joinable())
+		{
+			g_thread.join();
+		}
+
+		{
+			std::lock_guard<std::mutex> lock(g_mutex);
+			g_stats = Stats {};
+			g_stats.running = true;
+		}
+
+		g_loggedOnce.clear();
+		g_emit = std::move(emitFn);
+		g_stopRequested = false;
+		g_running = true;
+		g_thread = std::thread(threadMain);
+		return true;
+	}
+
+	void stop()
+	{
+		g_stopRequested = true;
+	}
+
+	void shutdown()
+	{
+		g_stopRequested = true;
+		if (g_thread.joinable())
+		{
+			g_thread.join();
+		}
+	}
+
+	Stats getStats()
+	{
+		std::lock_guard<std::mutex> lock(g_mutex);
+		return g_stats;
+	}
+}

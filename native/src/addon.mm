@@ -1,30 +1,20 @@
-// N-API surface. Phase 1.1: a toolchain check that proves the addon loads in Electron and links the OpenXR loader.
+// N-API surface: hello() toolchain/runtime check, and start/stop/getStats for the OpenXR thread.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <napi.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
-#include <openxr/openxr_reflection.h>
+
+#include "xr_session.h"
+#include "xr_util.h"
 
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
-
-static std::string resultString(XrResult r)
-{
-	switch (r)
-	{
-#define TIDEPOOL_RESULT_CASE(name, value) \
-	case name: \
-		return #name;
-		XR_LIST_ENUM_XrResult(TIDEPOOL_RESULT_CASE)
-#undef TIDEPOOL_RESULT_CASE
-		default:
-			return "XrResult(" + std::to_string(r) + ")";
-	}
-}
 
 // WiVRn's runtime finds its server at confstr(_CS_DARWIN_USER_TEMP_DIR) + "wivrn/comp_ipc", not $TMPDIR.
 static std::string userTempDir()
@@ -34,15 +24,8 @@ static std::string userTempDir()
 	return (len > 0 && len <= sizeof(tmp)) ? std::string(tmp) : std::string();
 }
 
-static std::string versionString(XrVersion v)
-{
-	return std::to_string(XR_VERSION_MAJOR(v)) + "." + std::to_string(XR_VERSION_MINOR(v)) + "."
-		+ std::to_string(XR_VERSION_PATCH(v));
-}
-
-// Returns what the toolchain check needs: header/loader version, whether ARC is on, and what the loader sees.
-// xrEnumerateInstanceExtensionProperties makes the loader find and load the active runtime, so its result also
-// tells us whether runtime discovery works. It never creates an instance.
+// Toolchain and discovery check. xrEnumerateInstanceExtensionProperties makes the loader find and load the
+// runtime; it never creates an instance.
 static Napi::Value Hello(const Napi::CallbackInfo& info)
 {
 	Napi::Env env = info.Env();
@@ -69,21 +52,14 @@ static Napi::Value Hello(const Napi::CallbackInfo& info)
 
 	if (XR_SUCCEEDED(result))
 	{
-		std::vector<XrExtensionProperties> props(count);
-		for (XrExtensionProperties& p : props)
-		{
-			p.type = XR_TYPE_EXTENSION_PROPERTIES;
-		}
-
+		std::vector<XrExtensionProperties> props(count, XrExtensionProperties { XR_TYPE_EXTENSION_PROPERTIES });
 		xrEnumerateInstanceExtensionProperties(nullptr, count, &count, props.data());
 		bool metal = false;
 		for (const XrExtensionProperties& p : props)
 		{
-			if (std::string(p.extensionName) == XR_KHR_METAL_ENABLE_EXTENSION_NAME)
-			{
-				metal = true;
-			}
+			metal |= std::string(p.extensionName) == XR_KHR_METAL_ENABLE_EXTENSION_NAME;
 		}
+
 		out.Set("runtimeExtensions", Napi::Number::New(env, count));
 		out.Set("metalEnable", Napi::Boolean::New(env, metal));
 	}
@@ -91,9 +67,87 @@ static Napi::Value Hello(const Napi::CallbackInfo& info)
 	return out;
 }
 
+using XrEventPair = std::pair<std::string, std::string>;
+
+// start(onEvent): onEvent({ type, message }) is called on the JS thread for "log", "state" and finally "exited".
+// Returns false if the OpenXR thread is already running.
+static Napi::Value Start(const Napi::CallbackInfo& info)
+{
+	Napi::Env env = info.Env();
+	if (info.Length() < 1 || !info[0].IsFunction())
+	{
+		Napi::TypeError::New(env, "start(onEvent) needs a callback").ThrowAsJavaScriptException();
+		return env.Undefined();
+	}
+
+	auto tsfn = std::make_shared<Napi::ThreadSafeFunction>(
+		Napi::ThreadSafeFunction::New(env, info[0].As<Napi::Function>(), "tidepool-xr-events", 0, 1));
+
+	// NonBlockingCall (unbounded queue) so the OpenXR thread never waits on the JS thread.
+	bool started = xr::start([tsfn](const std::string& type, const std::string& message)
+	{
+		auto* ev = new XrEventPair(type, message);
+		napi_status status = tsfn->NonBlockingCall(ev, [](Napi::Env env, Napi::Function callback, XrEventPair* ev)
+		{
+			Napi::Object obj = Napi::Object::New(env);
+			obj.Set("type", ev->first);
+			obj.Set("message", ev->second);
+			delete ev;
+			callback.Call({ obj });
+		});
+
+		if (status != napi_ok)
+		{
+			delete ev;
+		}
+
+		if (type == "exited")
+		{
+			tsfn->Release();
+		}
+	});
+
+	if (!started)
+	{
+		tsfn->Release();
+	}
+
+	return Napi::Boolean::New(env, started);
+}
+
+static Napi::Value Stop(const Napi::CallbackInfo& info)
+{
+	xr::stop();
+	return info.Env().Undefined();
+}
+
+static Napi::Value GetStats(const Napi::CallbackInfo& info)
+{
+	Napi::Env env = info.Env();
+	xr::Stats s = xr::getStats();
+	Napi::Object out = Napi::Object::New(env);
+	out.Set("running", Napi::Boolean::New(env, s.running));
+	out.Set("fps", Napi::Number::New(env, s.fps));
+	out.Set("framesSubmitted", Napi::Number::New(env, (double)s.framesSubmitted));
+	out.Set("framesDropped", Napi::Number::New(env, (double)s.framesDropped));
+	out.Set("state", s.state);
+	out.Set("lastError", s.lastError);
+	return out;
+}
+
 static Napi::Object Init(Napi::Env env, Napi::Object exports)
 {
 	exports.Set("hello", Napi::Function::New(env, Hello));
+	exports.Set("start", Napi::Function::New(env, Start));
+	exports.Set("stop", Napi::Function::New(env, Stop));
+	exports.Set("getStats", Napi::Function::New(env, GetStats));
+
+	// If the process exits without stop(), end the session and join the thread so the runtime sees a clean exit.
+	env.AddCleanupHook([]()
+	{
+		xr::shutdown();
+	});
+
 	return exports;
 }
 
