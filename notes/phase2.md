@@ -59,3 +59,11 @@ rate. `--url=` now accepts file paths with a query. My runs at 4952 × 2594 (hea
 
 Paints track rAF exactly: the Electron → addon path adds no loss; the page's GPU cost at 12.8 Mpx per frame is
 the limit. Per-pixel cost scales linearly, so resolution scale (Phase 6) is the main lever for heavy applets.
+
+## Checkpoint 2.3 (passed): user's heavy applet
+
+`mandelbulb` applet from the user's dev server (port 5500), non-XR mode, full 4952 × 2594, headset on. Over 63 s:
+paints avg 89.6/s (min 64.7, during load), stale reuses avg 2.8/s, surface age at submit avg 6.5 ms. Activity
+Monitor GPU ~35%. A typical line: 90.3 paints/s, 91 frames with a page surface, 4 stale, age 5.3 ms.
+
+**Agreed target: 90 paints/s at 100% resolution.** Met with headroom on this applet.
