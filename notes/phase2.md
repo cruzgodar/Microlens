@@ -38,3 +38,24 @@
   (128,128,128) arrive unchanged; double sRGB encoding would have read ~188 for the gray.
 - Open risk: Electron's texture is released right after retaining the surface. If Chromium reuses that IOSurface
   for a later frame before the copy runs, the headset would show tearing. Watch for it at Checkpoint 2.2.
+
+## Checkpoint 2.2 run (user, headset on)
+
+Colors, counters and the gray strip looked right, no tearing. Log: ~90 paints/s received, every headset frame had a
+page surface, 0–18 stale reuses per second (paint/frame phase drift, not missing paints), surface age at submit
+avg ~9–10 ms.
+
+## Phase 2.3: throughput
+
+`test-pages/heavy-shader.html?loops=N`: full-window WebGL2 fragment shader, N iterations per pixel, logs its rAF
+rate. `--url=` now accepts file paths with a query. My runs at 4952 × 2594 (headset asleep, so no submit stats):
+
+| loops | page rAF | paints received |
+| --- | --- | --- |
+| 100 | 90.0 | 90 |
+| 400 | 38.5 | 38.6 |
+| 1000 | 14.8 | 14.9 |
+| 2000 | 7.4 | 7.3 |
+
+Paints track rAF exactly: the Electron → addon path adds no loss; the page's GPU cost at 12.8 Mpx per frame is
+the limit. Per-pixel cost scales linearly, so resolution scale (Phase 6) is the main lever for heavy applets.

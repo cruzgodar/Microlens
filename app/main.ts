@@ -75,7 +75,25 @@ interface Addon
 }
 
 const defaultUrl = pathToFileURL(path.join(__dirname, "..", "test-pages", "stereo-colors.html")).href;
-const contentUrl = process.argv.find((arg) => arg.startsWith("--url="))?.slice("--url=".length) ?? defaultUrl;
+// --url= takes a URL (http://localhost:5173) or a file path relative to the cwd, optionally with a query
+// (test-pages/heavy-shader.html?loops=400).
+function resolveUrl(arg: string | undefined): string
+{
+	if (!arg)
+	{
+		return defaultUrl;
+	}
+
+	if (/^[a-z][a-z0-9+.-]*:/i.test(arg))
+	{
+		return arg;
+	}
+
+	const [file, query] = arg.split("?", 2);
+	return pathToFileURL(path.resolve(file)).href + (query ? `?${query}` : "");
+}
+
+const contentUrl = resolveUrl(process.argv.find((arg) => arg.startsWith("--url="))?.slice("--url=".length));
 
 const addonPath = path.join(__dirname, "..", "native", "build", "Release", "tidepool_xr.node");
 
