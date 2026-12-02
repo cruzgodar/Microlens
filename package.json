@@ -1,0 +1,25 @@
+{
+	"name": "tidepool",
+	"version": "0.0.1",
+	"private": true,
+	"description": "Tethered WebXR browser: renders WebXR pages on the Mac and streams them to a Quest 3 via OpenXR",
+	"main": "dist/main.js",
+	"scripts": {
+		"build:openxr": "scripts/build-openxr.sh",
+		"build:native": "node-gyp rebuild --directory native --arch=arm64 --target=$(node -p \"require('electron/package.json').version\") --dist-url=https://electronjs.org/headers",
+		"build:app": "esbuild app/main.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --outfile=dist/main.js",
+		"build": "npm run build:openxr && npm run build:native && npm run build:app",
+		"typecheck": "tsc --noEmit",
+		"start": "electron ."
+	},
+	"devDependencies": {
+		"@types/node": "22.20.7",
+		"electron": "45.5.0",
+		"esbuild": "0.28.2",
+		"node-gyp": "13.1.0",
+		"typescript": "7.0.2"
+	},
+	"dependencies": {
+		"node-addon-api": "8.9.2"
+	}
+}

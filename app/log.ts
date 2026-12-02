@@ -1,0 +1,27 @@
+// Logs to the terminal and to logs/run-<timestamp>.txt.
+import fs from "node:fs";
+import path from "node:path";
+
+const logDir = path.join(__dirname, "..", "logs");
+
+function pad(n: number, width = 2): string
+{
+	return String(n).padStart(width, "0");
+}
+
+const now = new Date();
+const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+
+fs.mkdirSync(logDir, { recursive: true });
+
+export const logFilePath = path.join(logDir, `run-${stamp}.txt`);
+
+const stream = fs.createWriteStream(logFilePath, { flags: "a" });
+
+export function log(message: string): void
+{
+	const t = new Date();
+	const line = `[${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}.${pad(t.getMilliseconds(), 3)}] ${message}`;
+	console.log(line);
+	stream.write(line + "\n");
+}
