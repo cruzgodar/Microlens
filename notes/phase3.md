@@ -143,3 +143,13 @@ OpenXR client connected, exiting`. So: the headset's USB (adb reverse) control c
 OpenXR app is connected the server exits; the dashboard then reads stdout from the exited server's QProcess and
 crashes. With Tidepool running, the same drop only pauses the session and it reconnects (21:16). Related to the
 fork's own TODO about USB control-socket drops. Workaround: start Tidepool before putting the headset on.
+
+**Deferred (user, 2026-12-01)**: revisit the WiVRn crash after the main phases (through Phase 6) are done.
+
+## Phase 3.4: auto Enter VR on the user's site
+
+The user's applets (WILSON framework) render "Enter VR" as `div.WILSON_button-text`, not a `<button>`, so the
+first auto-click selector missed it. It now falls back to any visible leaf element whose whole text is "Enter VR"
+and clicks it (the event bubbles to the handler). When nothing is found it logs XR-looking elements on the page.
+My run on `mandelbulb` (fake views): session started on the first attempt; WebGL2, 1000×1000 canvas taken over to
+4952×2594, antialias off, depth off; 90 XR frames/s, page frame callbacks ~0.8 ms.

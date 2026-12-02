@@ -39,18 +39,48 @@ interface PaintWindow
 }
 
 // Clicks the page's own "Enter VR" control. Run with userGesture = true so requestSession has user activation.
+// Real buttons first; then any visible element whose whole text is "Enter VR" (e.g. a styled div), clicked so the
+// event bubbles to whatever ancestor holds the handler.
 const enterVrScript = `(() =>
 {
-	const candidates = [...document.querySelectorAll("button, a, input[type=button], [role=button], #VRButton")];
-	const element = candidates.find((e) => !e.disabled && /enter\\s*vr/i.test(e.textContent || e.value || ""))
+	const label = (e) => (e.textContent || e.value || "").trim();
+	const visible = (e) => e.offsetParent !== null || getComputedStyle(e).position === "fixed";
+	const buttons = [...document.querySelectorAll("button, a, input[type=button], [role=button], #VRButton")];
+	let element = buttons.find((e) => !e.disabled && visible(e) && /enter\\s*vr/i.test(label(e)))
 		?? document.getElementById("VRButton");
+	if (!element)
+	{
+		element = [...document.querySelectorAll("body *")]
+			.find((e) => e.children.length === 0 && visible(e) && /^\\W*enter\\s*vr\\W*$/i.test(label(e)));
+	}
+
 	if (!element)
 	{
 		return null;
 	}
 
 	element.click();
-	return (element.id ? "#" + element.id + " " : element.tagName.toLowerCase() + " ") + JSON.stringify((element.textContent || element.value || "").trim().slice(0, 40));
+	return element.tagName.toLowerCase() + (element.id ? "#" + element.id : "")
+		+ (typeof element.className === "string" && element.className ? "." + element.className.trim().split(/\\s+/).join(".") : "")
+		+ " " + JSON.stringify(label(element).slice(0, 40));
+})()`;
+
+// When no Enter VR control is found: elements that look XR-related, to see what the page uses instead.
+const xrCandidatesScript = `(() =>
+{
+	const describe = (e) =>
+	{
+		const text = (e.textContent || e.value || "").trim().replace(/\\s+/g, " ").slice(0, 40);
+		return e.tagName.toLowerCase() + (e.id ? "#" + e.id : "") + (e.className && typeof e.className === "string" ? "." + e.className.trim().split(/\\s+/).join(".") : "")
+			+ (text ? " " + JSON.stringify(text) : "") + (e.getAttribute("aria-label") ? " aria-label=" + JSON.stringify(e.getAttribute("aria-label")) : "")
+			+ (e.offsetParent === null ? " (hidden)" : "");
+	};
+	const pattern = /\\b(vr|xr|immersive)\\b|webxr/i;
+	return [...document.querySelectorAll("body *")]
+		.filter((e) => e.children.length === 0 || e.matches("button, a, input, [role=button]"))
+		.filter((e) => pattern.test([e.textContent, e.id, typeof e.className === "string" ? e.className : "", e.getAttribute("aria-label"), e.getAttribute("title"), e.value].join(" ")))
+		.slice(0, 12)
+		.map(describe);
 })()`;
 
 const autoEnterAttempts = 15;
@@ -312,6 +342,9 @@ export function createContentWindow({ url, session, sink, autoEnter }: ContentOp
 					else if (!xrStarted)
 					{
 						log(`auto Enter VR: no session after ${autoEnterAttempts} attempts${clicked ? "" : " (no Enter VR control found)"}`);
+						win.webContents.executeJavaScript(xrCandidatesScript)
+							.then((candidates: string[]) => log(`XR-looking elements on the page: ${candidates.length ? candidates.join(" | ") : "none"}`))
+							.catch((error: unknown) => log(`listing XR-looking elements failed: ${String(error)}`));
 					}
 				})
 				.catch((error: unknown) => log(`auto Enter VR failed: ${String(error)}`));
