@@ -171,3 +171,21 @@ User: works, but 1–2 big jitters per second when moving and what feels like 0.
 - WILSON renders both eyes synchronously inside its XR frame callback with that frame's views (no progressive or
   tiled rendering in XR), so it adds no frame latency of its own.
 - Diagnostic added: GL draw calls inside vs outside XR callbacks, and canvas size, in the page's per-second line.
+
+## Checkpoint 3.4, second run: still untagged, real cause found
+
+User: as bad or worse; `untagged 91`, tag pixels all (24,24,24). Reproduced offline with `--debug-fake-views`.
+
+- The stamp *was* in the canvas (`gl.readPixels` showed the black/white bits) and the canvas was laid out full
+  window, but the composited frame showed the page background (#181818) at the corner, and hit tests at the left
+  corners returned page elements. Cause: the site's CSS gives applet canvases rounded corners (`border-radius`,
+  e.g. `.medium-canvas canvas { border-top-left-radius: ... }`), which clipped the corner where the tag lives. (The
+  P3 color space fix was still needed: WILSON's canvases are display-p3.)
+- Fix: the taken-over canvas gets an injected stylesheet, keyed by a `data-tidepool-xr` attribute, with
+  `!important` rules for position/size/transform/clipping including `border-radius: 0`, `clip-path`, `mask`,
+  `box-shadow`, `outline`, plus a per-frame check that puts back the canvas size, parent and attribute if the page
+  changes them (logged up to 5 times).
+- The per-second page log now warns when the canvas isn't full window, when the bottom-left corner isn't the
+  canvas, or when the page draws outside its XR callbacks. (The earlier "3600 draws outside" was our own tag clears.)
+- Result offline: mandelbulb and pose-cube both 90/90 frames matched to their rendered pose, untagged 0, frame age
+  1–2.

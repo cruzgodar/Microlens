@@ -33,6 +33,22 @@ interface CanvasRestore
 
 let canvasRestore: CanvasRestore | null = null;
 
+// Pages restyle their canvas (WILSON sets style.height and friends), which would shrink or move it and put the wrong
+// pixels in each eye. Author !important rules beat the page's inline styles.
+const canvasAttribute = "data-tidepool-xr";
+const canvasStyle = document.createElement("style");
+canvasStyle.textContent = `canvas[${canvasAttribute}]
+{
+	position: fixed !important; left: 0 !important; top: 0 !important; right: auto !important; bottom: auto !important;
+	width: 100vw !important; height: 100vh !important; min-width: 0 !important; min-height: 0 !important;
+	max-width: none !important; max-height: none !important; aspect-ratio: auto !important; object-fit: fill !important;
+	margin: 0 !important; padding: 0 !important; border: 0 !important; transform: none !important; filter: none !important;
+	clip-path: none !important; mask: none !important; border-radius: 0 !important; outline: none !important;
+	box-shadow: none !important; display: block !important; visibility: visible !important; opacity: 1 !important;
+	z-index: 2147483647 !important;
+}`;
+let canvasFixups = 0;
+
 function takeOverCanvas(canvas: HTMLCanvasElement): void
 {
 	if (canvasRestore?.canvas === canvas)
@@ -45,11 +61,49 @@ function takeOverCanvas(canvas: HTMLCanvasElement): void
 	canvasRestore = { canvas, placeholder, width: canvas.width, height: canvas.height, style: canvas.getAttribute("style") ?? "" };
 
 	// Last child of body, fixed over everything: a parent's transform or display:none can't affect it.
+	document.head.appendChild(canvasStyle);
+	canvas.setAttribute(canvasAttribute, "");
 	document.body.appendChild(canvas);
-	canvas.setAttribute("style", "position:fixed; left:0; top:0; width:100vw; height:100vh; z-index:2147483647; display:block; margin:0; padding:0; border:0;");
 	canvas.width = width;
 	canvas.height = height;
+	canvasFixups = 0;
 	log(`canvas ${canvasRestore.width}x${canvasRestore.height} taken over: now ${canvas.width}x${canvas.height}, full window`);
+}
+
+// Each frame: undo any resize or move the page made since the last one.
+function keepCanvas(): void
+{
+	if (!canvasRestore)
+	{
+		return;
+	}
+
+	const { canvas } = canvasRestore;
+	const changes: string[] = [];
+	if (canvas.width !== width || canvas.height !== height)
+	{
+		changes.push(`size ${canvas.width}x${canvas.height}`);
+		canvas.width = width;
+		canvas.height = height;
+	}
+
+	if (canvas.parentNode !== document.body || !canvas.hasAttribute(canvasAttribute))
+	{
+		changes.push("moved or restyled");
+		canvas.setAttribute(canvasAttribute, "");
+		document.body.appendChild(canvas);
+	}
+
+	if (!canvasStyle.isConnected)
+	{
+		changes.push("style removed");
+		document.head.appendChild(canvasStyle);
+	}
+
+	if (changes.length > 0 && canvasFixups++ < 5)
+	{
+		log(`the page changed the canvas (${changes.join(", ")}); put back`);
+	}
 }
 
 function restoreCanvas(): void
@@ -62,6 +116,8 @@ function restoreCanvas(): void
 	const { canvas, placeholder, style } = canvasRestore;
 	placeholder.parentNode?.insertBefore(canvas, placeholder);
 	placeholder.remove();
+	canvas.removeAttribute(canvasAttribute);
+	canvasStyle.remove();
 	canvas.setAttribute("style", style);
 	canvas.width = canvasRestore.width;
 	canvas.height = canvasRestore.height;
@@ -304,6 +360,7 @@ function stampFrameId(id: number): void
 // --- diagnostic: does the page draw inside its XR frame callbacks, or later (e.g. from window rAF)? ---
 
 let insideHostFrame = false;
+let stamping = false;
 let drawsInside = 0;
 let drawsOutside = 0;
 let drawsWrapped: WebGLRenderingContext | WebGL2RenderingContext | null = null;
@@ -327,7 +384,12 @@ function wrapDrawCalls(gl: WebGLRenderingContext | WebGL2RenderingContext): void
 
 		target[name] = function (this: unknown, ...args: unknown[])
 		{
-			if (insideHostFrame)
+			if (stamping)
+			{
+				// our own tag clears
+			}
+
+			else if (insideHostFrame)
 			{
 				drawsInside++;
 			}
@@ -379,6 +441,7 @@ bridge.onFrame((json: string) =>
 
 	// The layer becomes active during the first frame, so that frame still renders off-screen.
 	prepareLayer();
+	keepCanvas();
 	const layer = baseLayer();
 	if (layer)
 	{
@@ -388,7 +451,10 @@ bridge.onFrame((json: string) =>
 	insideHostFrame = true;
 	device.runHostFrame(hostFrame);
 	insideHostFrame = false;
+	stamping = true;
 	stampFrameId(message.id);
+	stamping = false;
+
 
 	frames++;
 	aheadSum += message.aheadMs;
@@ -407,7 +473,29 @@ setInterval(() =>
 	if (frames > 0)
 	{
 		const canvas = canvasRestore?.canvas;
-		log(`XR frames: ${(frames * 1000 / (now - windowStart)).toFixed(1)}/s from headset poses, views ${aheadSum / frames >= 0 ? "" : "-"}${Math.abs(aheadSum / frames).toFixed(1)} ms ahead on arrival, page frame callbacks avg ${(runMsSum / frames).toFixed(2)} ms, OpenXR frames missed ${skippedIds}; GL draws inside XR callbacks ${drawsInside}, outside ${drawsOutside}; canvas ${canvas ? `${canvas.width}x${canvas.height}` : "?"}`);
+		const problems: string[] = [];
+		if (canvas)
+		{
+			const rect = canvas.getBoundingClientRect();
+			if (Math.round(rect.left) !== 0 || Math.round(rect.top) !== 0 || Math.round(rect.width) !== window.innerWidth || Math.round(rect.height) !== window.innerHeight)
+			{
+				problems.push(`canvas shown at ${Math.round(rect.left)},${Math.round(rect.top)} ${Math.round(rect.width)}x${Math.round(rect.height)}, not full window`);
+			}
+
+			// The frame id tag lives in the bottom-left corner, so something covering or clipping it breaks pose matching.
+			const corner = document.elementFromPoint(1, window.innerHeight - 1);
+			if (corner !== canvas)
+			{
+				problems.push(`bottom-left corner shows ${corner ? corner.tagName.toLowerCase() + (corner.id ? "#" + corner.id : "") : "nothing"}, not the canvas`);
+			}
+		}
+
+		if (drawsOutside > 0)
+		{
+			problems.push(`${drawsOutside} GL draws outside XR callbacks`);
+		}
+
+		log(`XR frames: ${(frames * 1000 / (now - windowStart)).toFixed(1)}/s from headset poses, views ${aheadSum / frames >= 0 ? "" : "-"}${Math.abs(aheadSum / frames).toFixed(1)} ms ahead on arrival, page frame callbacks avg ${(runMsSum / frames).toFixed(2)} ms, OpenXR frames missed ${skippedIds}${problems.length ? "; WARNING: " + problems.join("; ") : ""}`);
 	}
 
 	frames = 0;
