@@ -20,6 +20,7 @@
 		"typescript": "7.0.2"
 	},
 	"dependencies": {
+		"iwer": "2.9.2",
 		"node-addon-api": "8.9.2"
 	}
 }
