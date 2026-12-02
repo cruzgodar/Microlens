@@ -7,13 +7,17 @@
 	"scripts": {
 		"build:openxr": "scripts/build-openxr.sh",
 		"build:native": "node-gyp rebuild --directory native --arch=arm64 --target=$(node -p \"require('electron/package.json').version\") --dist-url=https://electronjs.org/headers",
-		"build:app": "esbuild app/main.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --outfile=dist/main.js",
+		"build:main": "esbuild app/main.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --outfile=dist/main.js",
+		"build:page": "esbuild app/xr-page.ts --bundle --format=iife --platform=browser --target=chrome130 --outfile=dist/xr-page.txt",
+		"build:preload": "esbuild app/preload-xr.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --loader:.txt=text --outfile=dist/preload-xr.js",
+		"build:app": "npm run build:main && npm run build:page && npm run build:preload",
 		"build": "npm run build:openxr && npm run build:native && npm run build:app",
 		"typecheck": "tsc --noEmit",
 		"start": "electron ."
 	},
 	"devDependencies": {
 		"@types/node": "22.20.7",
+		"@types/webxr": "0.5.24",
 		"electron": "45.5.0",
 		"esbuild": "0.28.2",
 		"node-gyp": "13.1.0",

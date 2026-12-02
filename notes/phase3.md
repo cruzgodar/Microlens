@@ -51,3 +51,31 @@ IWER 2.9 has a **host mode** (`iwer/host` entry point, `XRDeviceOptions.host: XR
 - **B. Emulation mode (the plan).** The page renders straight into its canvas; IWER's rAF loop drives frames; we
   overwrite position/quaternion before each frame and monkeypatch `XRView.projectionMatrix` / `XRView.transform`
   for the asymmetric per-eye FOV and pose. Pose/frame matching relies on timing.
+
+**Decision (user): host mode (A).**
+
+## Phase 3.1 implementation
+
+- `app/xr-page.ts` is bundled (esbuild IIFE, `dist/xr-page.txt`) into the preload as text; the preload
+  (`app/preload-xr.ts`, sandboxed, context-isolated) exposes `window.__tidepool` with `contextBridge` and runs the
+  bundle with `webFrame.executeJavaScript`. Logged order: it runs at `readyState` "loading" with 0 page scripts in
+  the DOM, i.e. before page scripts. (`executeInMainWorld` would need `eval` of the bundle, which a page CSP can
+  block.)
+- Device: `metaQuest3` config limited to `inline` + `immersive-vr`, host backend, `installRuntime({ forceInstall:
+  true })`. IWER also sets the Quest Browser user agent.
+- **Output without a copy**: `XRWebGLLayer.prototype.framebuffer` is patched to return `null`, so the page draws
+  into its canvas's default framebuffer. On the first frame with a base layer the canvas is moved to the end of
+  `<body>`, made `position: fixed` over the whole window and sized to the swapchain (4952 × 2594); it is restored
+  when the session ends. Viewports still come from IWER's host layer (left/right halves). IWER's own framebuffer
+  gets a 1×1 placeholder texture from `wrapTexture` and goes unused. (Blitting into the canvas instead would fail
+  for `antialias: true` canvases: WebGL2 can't blit into a multisampled default framebuffer.)
+- `beginSwapchain` answers 4952 × 2594, `arraySize` 1, 90 Hz, no stage (for now). With a LOCAL base, IWER puts
+  `local-floor` at its assumed 1.6 m eye height.
+- Temporary driver: window rAF calls `runHostFrame` with a fixed pose (eyes at ±0.032 m, ±45° FOV).
+- `requestSession` is wrapped to log and report start/end to main (`tidepool:xr-state`). Main clicks the page's
+  Enter VR control via `executeJavaScript(..., true)` (retrying for 15 s; `--no-auto-enter` disables).
+- Messages are typed in `app/protocol.ts` (version 1); main logs each IPC channel's first message.
+- Supported: WebGL2 and WebGL1 canvases (`HTMLCanvasElement`); not yet: `OffscreenCanvas`, WebXR Layers.
+
+My run on `test-pages/pose-cube.html`: session started, 90 XR frames/s, 90 paints/s, no GL errors; CPU probe of
+the composited surface found the cube's yellow face (242, 217, 77) at the center of both eyes.

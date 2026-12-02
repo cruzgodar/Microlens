@@ -72,6 +72,7 @@ interface Addon
 	inspectSurface(handle: Buffer): SurfaceInfo;
 	submitSurface(handle: Buffer, frameCount: number): void;
 	verifySurfaceCopy(handle: Buffer): string;
+	probeSurface(handle: Buffer, points: [number, number][]): [number, number, number][];
 }
 
 const defaultUrl = pathToFileURL(path.join(__dirname, "..", "test-pages", "stereo-colors.html")).href;
@@ -153,7 +154,7 @@ function onXrEvent(event: XrEvent): void
 		log(`[xr] session: eye ${session.eyeWidth}x${session.eyeHeight}, ${session.refreshHz.toFixed(2)} Hz`);
 		if (!contentWindow)
 		{
-			contentWindow = createContentWindow(contentUrl, session, addon);
+			contentWindow = createContentWindow({ url: contentUrl, session, sink: addon, autoEnter: !process.argv.includes("--no-auto-enter") });
 		}
 	}
 

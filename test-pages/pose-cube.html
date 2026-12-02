@@ -1,0 +1,260 @@
+<!doctype html>
+<html>
+<head>
+	<meta charset="utf-8">
+	<title>pose-cube</title>
+	<style>
+		html, body
+		{
+			margin: 0;
+			height: 100%;
+			background: #101018;
+			color: white;
+			font: 32px -apple-system, Helvetica, sans-serif;
+		}
+
+		#ui
+		{
+			position: absolute;
+			top: 40px;
+			left: 40px;
+		}
+
+		button
+		{
+			font-size: 48px;
+			padding: 20px 40px;
+		}
+
+		canvas
+		{
+			width: 640px;
+			height: 360px;
+			margin-top: 160px;
+			margin-left: 40px;
+			border: 1px solid #444;
+		}
+	</style>
+</head>
+<body>
+	<div id="ui">
+		<button id="enter-vr" disabled>Enter VR</button>
+		<span id="status">checking WebXR...</span>
+	</div>
+	<canvas id="canvas" width="640" height="360"></canvas>
+
+	<script>
+		// Minimal WebXR test: a floor grid with axis markers (+X red, -Z blue, +Y green) and a 20 cm cube 1 m in
+		// front at 1.6 m, in a local-floor reference space. Front face yellow.
+		const button = document.getElementById("enter-vr");
+		const status = document.getElementById("status");
+		const canvas = document.getElementById("canvas");
+		const gl = canvas.getContext("webgl2", { xrCompatible: true });
+
+		const vertexSource = `#version 300 es
+			layout(location = 0) in vec3 position;
+			layout(location = 1) in vec3 color;
+			uniform mat4 mvp;
+			out vec3 vColor;
+			void main()
+			{
+				vColor = color;
+				gl_Position = mvp * vec4(position, 1.0);
+			}`;
+
+		const fragmentSource = `#version 300 es
+			precision highp float;
+			in vec3 vColor;
+			out vec4 outColor;
+			void main()
+			{
+				outColor = vec4(vColor, 1.0);
+			}`;
+
+		function compile(type, source)
+		{
+			const shader = gl.createShader(type);
+			gl.shaderSource(shader, source);
+			gl.compileShader(shader);
+			if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS))
+			{
+				console.error(gl.getShaderInfoLog(shader));
+			}
+
+			return shader;
+		}
+
+		const program = gl.createProgram();
+		gl.attachShader(program, compile(gl.VERTEX_SHADER, vertexSource));
+		gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragmentSource));
+		gl.linkProgram(program);
+		const mvpLoc = gl.getUniformLocation(program, "mvp");
+
+		function makeMesh(data)
+		{
+			const vao = gl.createVertexArray();
+			gl.bindVertexArray(vao);
+			const buffer = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+			gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+			gl.enableVertexAttribArray(0);
+			gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+			gl.enableVertexAttribArray(1);
+			gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+			gl.bindVertexArray(null);
+			return { vao, count: data.length / 6 };
+		}
+
+		function gridData()
+		{
+			const v = [];
+			const line = (a, b, c) => v.push(...a, ...c, ...b, ...c);
+			for (let i = -10; i <= 10; i++)
+			{
+				const t = i * 0.5;
+				line([t, 0, -5], [t, 0, 5], [0.35, 0.35, 0.4]);
+				line([-5, 0, t], [5, 0, t], [0.35, 0.35, 0.4]);
+			}
+
+			line([0, 0.005, 0], [1, 0.005, 0], [1, 0.1, 0.1]);
+			line([0, 0.005, 0], [0, 0.005, -1], [0.2, 0.4, 1]);
+			line([0, 0, 0], [0, 0.5, 0], [0.2, 1, 0.2]);
+			return v;
+		}
+
+		function cubeData()
+		{
+			const h = 0.1;
+			const c = [0, 1.6, -1];
+			const faces = [
+				[[h, -h, -h], [h, h, -h], [h, h, h], [h, -h, h], [0.9, 0.2, 0.2]],
+				[[-h, -h, h], [-h, h, h], [-h, h, -h], [-h, -h, -h], [0.5, 0.1, 0.1]],
+				[[-h, h, -h], [-h, h, h], [h, h, h], [h, h, -h], [0.2, 0.9, 0.2]],
+				[[-h, -h, h], [-h, -h, -h], [h, -h, -h], [h, -h, h], [0.1, 0.5, 0.1]],
+				[[-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h], [0.95, 0.85, 0.3]],
+				[[h, -h, -h], [-h, -h, -h], [-h, h, -h], [h, h, -h], [0.2, 0.3, 0.9]],
+			];
+			const v = [];
+			for (const [a, b, d, e, color] of faces)
+			{
+				for (const p of [a, b, d, a, d, e])
+				{
+					v.push(p[0] + c[0], p[1] + c[1], p[2] + c[2], ...color);
+				}
+			}
+
+			return v;
+		}
+
+		const grid = makeMesh(gridData());
+		const cube = makeMesh(cubeData());
+
+		function multiply(a, b)
+		{
+			const out = new Float32Array(16);
+			for (let col = 0; col < 4; col++)
+			{
+				for (let row = 0; row < 4; row++)
+				{
+					let sum = 0;
+					for (let k = 0; k < 4; k++)
+					{
+						sum += a[k * 4 + row] * b[col * 4 + k];
+					}
+
+					out[col * 4 + row] = sum;
+				}
+			}
+
+			return out;
+		}
+
+		let session = null;
+		let refSpace = null;
+		let frames = 0;
+		let windowStart = 0;
+
+		function onXRFrame(time, frame)
+		{
+			session.requestAnimationFrame(onXRFrame);
+			const pose = frame.getViewerPose(refSpace);
+			const layer = session.renderState.baseLayer;
+			gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+			gl.clearColor(0.02, 0.02, 0.04, 1);
+			gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+			if (!pose)
+			{
+				return;
+			}
+
+			gl.enable(gl.DEPTH_TEST);
+			gl.useProgram(program);
+			for (const view of pose.views)
+			{
+				const vp = layer.getViewport(view);
+				gl.viewport(vp.x, vp.y, vp.width, vp.height);
+				const mvp = multiply(view.projectionMatrix, view.transform.inverse.matrix);
+				gl.uniformMatrix4fv(mvpLoc, false, mvp);
+				gl.bindVertexArray(grid.vao);
+				gl.drawArrays(gl.LINES, 0, grid.count);
+				gl.bindVertexArray(cube.vao);
+				gl.drawArrays(gl.TRIANGLES, 0, cube.count);
+			}
+
+			gl.bindVertexArray(null);
+
+			frames++;
+			if (time - windowStart >= 1000)
+			{
+				const p = pose.transform.position;
+				console.log(`pose-cube: ${(frames * 1000 / (time - windowStart)).toFixed(1)} XR frames/s, ${pose.views.length} views, viewer at (${p.x.toFixed(3)}, ${p.y.toFixed(3)}, ${p.z.toFixed(3)})`);
+				frames = 0;
+				windowStart = time;
+			}
+		}
+
+		async function enterVR()
+		{
+			session = await navigator.xr.requestSession("immersive-vr", { requiredFeatures: ["local-floor"] });
+			session.addEventListener("end", () =>
+			{
+				console.log("pose-cube: session ended");
+				session = null;
+				status.textContent = "session ended";
+			});
+			await gl.makeXRCompatible();
+			session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+			refSpace = await session.requestReferenceSpace("local-floor");
+			console.log("pose-cube: session started, local-floor reference space ready");
+			status.textContent = "in VR";
+			windowStart = performance.now();
+			session.requestAnimationFrame(onXRFrame);
+		}
+
+		button.addEventListener("click", () =>
+		{
+			enterVR().catch((error) =>
+			{
+				console.error(`pose-cube: entering VR failed: ${error}`);
+				status.textContent = `failed: ${error}`;
+			});
+		});
+
+		if (!navigator.xr)
+		{
+			status.textContent = "no navigator.xr";
+			console.log("pose-cube: no navigator.xr");
+		}
+
+		else
+		{
+			navigator.xr.isSessionSupported("immersive-vr").then((supported) =>
+			{
+				console.log(`pose-cube: isSessionSupported(immersive-vr) = ${supported}`);
+				button.disabled = !supported;
+				status.textContent = supported ? "ready" : "immersive-vr not supported";
+			});
+		}
+	</script>
+</body>
+</html>

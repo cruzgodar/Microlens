@@ -202,6 +202,40 @@ static Napi::Value VerifySurfaceCopy(const Napi::CallbackInfo& info)
 	}
 }
 
+// probeSurface(handle, [[x, y], ...]): diagnostic CPU readback, returns [[r, g, b], ...].
+static Napi::Value ProbeSurface(const Napi::CallbackInfo& info)
+{
+	Napi::Env env = info.Env();
+	IOSurfaceRef surface = surfaceArg(info, "probeSurface(handle, points)");
+	if (!surface || info.Length() < 2 || !info[1].IsArray())
+	{
+		return env.Undefined();
+	}
+
+	Napi::Array pts = info[1].As<Napi::Array>();
+	std::vector<std::array<int, 2>> points;
+	for (uint32_t i = 0; i < pts.Length(); i++)
+	{
+		Napi::Array p = pts.Get(i).As<Napi::Array>();
+		points.push_back({ p.Get((uint32_t)0).As<Napi::Number>().Int32Value(), p.Get((uint32_t)1).As<Napi::Number>().Int32Value() });
+	}
+
+	std::vector<std::array<int, 3>> values = surfaceProbe(surface, points);
+	Napi::Array out = Napi::Array::New(env, values.size());
+	for (uint32_t i = 0; i < values.size(); i++)
+	{
+		Napi::Array v = Napi::Array::New(env, 3);
+		for (uint32_t c = 0; c < 3; c++)
+		{
+			v.Set(c, Napi::Number::New(env, values[i][c]));
+		}
+
+		out.Set(i, v);
+	}
+
+	return out;
+}
+
 static Napi::Object Init(Napi::Env env, Napi::Object exports)
 {
 	exports.Set("hello", Napi::Function::New(env, Hello));
@@ -211,6 +245,7 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("inspectSurface", Napi::Function::New(env, InspectSurface));
 	exports.Set("submitSurface", Napi::Function::New(env, SubmitSurface));
 	exports.Set("verifySurfaceCopy", Napi::Function::New(env, VerifySurfaceCopy));
+	exports.Set("probeSurface", Napi::Function::New(env, ProbeSurface));
 
 	// If the process exits without stop(), end the session and join the thread so the runtime sees a clean exit.
 	env.AddCleanupHook([]()

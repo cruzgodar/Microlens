@@ -1,14 +1,11 @@
 // The hidden offscreen window that renders the page on the Mac's GPU. Each paint's IOSurface goes to the addon,
 // which copies its halves into the eyes.
-import { BrowserWindow, OffscreenSharedTexture } from "electron";
+import { BrowserWindow, ipcMain, OffscreenSharedTexture } from "electron";
+import path from "node:path";
 import { log } from "./log";
+import { Channels, PROTOCOL_VERSION, SessionInfo, SessionInfoReply, XrStateMessage } from "./protocol";
 
-export interface SessionInfo
-{
-	eyeWidth: number;
-	eyeHeight: number;
-	refreshHz: number;
-}
+export type { SessionInfo } from "./protocol";
 
 export interface SurfaceInfo
 {
@@ -26,6 +23,7 @@ export interface SurfaceSink
 	inspectSurface(handle: Buffer): SurfaceInfo;
 	submitSurface(handle: Buffer, frameCount: number): void;
 	verifySurfaceCopy(handle: Buffer): string;
+	probeSurface(handle: Buffer, points: [number, number][]): [number, number, number][];
 }
 
 // If Electron won't give us the full side-by-side size, fall back to this fraction of the per-eye size.
@@ -40,7 +38,43 @@ interface PaintWindow
 	dirtyFull: number;
 }
 
-export function createContentWindow(url: string, session: SessionInfo, sink: SurfaceSink): BrowserWindow
+// Clicks the page's own "Enter VR" control. Run with userGesture = true so requestSession has user activation.
+const enterVrScript = `(() =>
+{
+	const candidates = [...document.querySelectorAll("button, a, input[type=button], [role=button], #VRButton")];
+	const element = candidates.find((e) => !e.disabled && /enter\\s*vr/i.test(e.textContent || e.value || ""))
+		?? document.getElementById("VRButton");
+	if (!element)
+	{
+		return null;
+	}
+
+	element.click();
+	return (element.id ? "#" + element.id + " " : element.tagName.toLowerCase() + " ") + JSON.stringify((element.textContent || element.value || "").trim().slice(0, 40));
+})()`;
+
+const autoEnterAttempts = 15;
+
+const seenChannels = new Set<string>();
+
+function logFirstMessage(channel: string): void
+{
+	if (!seenChannels.has(channel))
+	{
+		seenChannels.add(channel);
+		log(`IPC: first ${channel} message`);
+	}
+}
+
+export interface ContentOptions
+{
+	url: string;
+	session: SessionInfo;
+	sink: SurfaceSink;
+	autoEnter: boolean;
+}
+
+export function createContentWindow({ url, session, sink, autoEnter }: ContentOptions): BrowserWindow
 {
 	let width = session.eyeWidth * 2;
 	let height = session.eyeHeight;
@@ -59,7 +93,26 @@ export function createContentWindow(url: string, session: SessionInfo, sink: Sur
 			},
 			backgroundThrottling: false,
 			contextIsolation: true,
+			preload: path.join(__dirname, "preload-xr.js"),
 		},
+	});
+
+	let xrStarted = false;
+	let probeAt = 0; // time to probe the eye centers once after the session starts
+
+	ipcMain.on(Channels.sessionInfo, (event) =>
+	{
+		logFirstMessage(Channels.sessionInfo);
+		const reply: SessionInfoReply = { version: PROTOCOL_VERSION, session };
+		event.returnValue = reply;
+	});
+
+	ipcMain.on(Channels.xrState, (_event, message: XrStateMessage) =>
+	{
+		logFirstMessage(Channels.xrState);
+		xrStarted = message.state === "started";
+		probeAt = xrStarted ? Date.now() + 1500 : 0;
+		log(`page WebXR session ${message.state} (${message.detail})`);
 	});
 
 	log(`content window requested ${width}x${height} (2 x ${session.eyeWidth}x${session.eyeHeight}), got content size ${win.getContentSize().join("x")}`);
@@ -151,6 +204,16 @@ export function createContentWindow(url: string, session: SessionInfo, sink: Sur
 				log(`surface copy self-test: ${sink.verifySurfaceCopy(info.handle.ioSurface)}`);
 			}
 
+			// Once, shortly after a WebXR session starts: what's at the center of each eye.
+			if (probeAt && Date.now() >= probeAt && info.handle.ioSurface)
+			{
+				probeAt = 0;
+				const w = info.codedSize.width;
+				const h = info.codedSize.height;
+				const [left, right] = sink.probeSurface(info.handle.ioSurface, [[w / 4, h / 2], [3 * w / 4, h / 2]]);
+				log(`XR output probe: left eye center rgb(${left.join(",")}), right eye center rgb(${right.join(",")})`);
+			}
+
 			// The addon retains the IOSurface, so the texture can be released right after.
 			if (info.widgetType === "frame" && info.handle.ioSurface)
 			{
@@ -187,6 +250,11 @@ export function createContentWindow(url: string, session: SessionInfo, sink: Sur
 	win.webContents.on("did-finish-load", () =>
 	{
 		log(`page loaded: ${win.webContents.getURL()}`);
+		if (autoEnter)
+		{
+			tryEnterVr(1);
+		}
+
 		win.webContents.executeJavaScript("[window.innerWidth, window.innerHeight, window.devicePixelRatio]")
 			.then(([w, h, dpr]: [number, number, number]) =>
 			{
@@ -199,6 +267,37 @@ export function createContentWindow(url: string, session: SessionInfo, sink: Sur
 	{
 		log(`page renderer gone: ${details.reason} (exit code ${details.exitCode})`);
 	});
+
+	function tryEnterVr(attempt: number): void
+	{
+		setTimeout(() =>
+		{
+			if (xrStarted || win.isDestroyed())
+			{
+				return;
+			}
+
+			win.webContents.executeJavaScript(enterVrScript, true)
+				.then((clicked: string | null) =>
+				{
+					if (clicked)
+					{
+						log(`auto Enter VR (attempt ${attempt}): clicked ${clicked}`);
+					}
+
+					if (attempt < autoEnterAttempts)
+					{
+						tryEnterVr(attempt + 1);
+					}
+
+					else if (!xrStarted)
+					{
+						log(`auto Enter VR: no session after ${autoEnterAttempts} attempts${clicked ? "" : " (no Enter VR control found)"}`);
+					}
+				})
+				.catch((error: unknown) => log(`auto Enter VR failed: ${String(error)}`));
+		}, 1000);
+	}
 
 	log(`loading ${url}`);
 	win.loadURL(url);

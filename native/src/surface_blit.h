@@ -7,7 +7,9 @@
 
 #include <chrono>
 #include <cstdint>
+#include <array>
 #include <string>
+#include <vector>
 
 struct SurfaceInfo
 {
@@ -52,3 +54,6 @@ std::string surfaceBlit(id<MTLDevice> device, id<MTLCommandBuffer> cb, IOSurface
 // Diagnostic, blocking: copies surface into two offscreen eye textures and checks known pixels of
 // test-pages/stereo-colors.html (red, blue, and the mid-gray strip that would read ~188 if sRGB-encoded twice).
 std::string surfaceCopySelfTest(IOSurfaceRef surface);
+
+// Diagnostic: reads BGRA pixels at (x, y) on the CPU (locks the surface read-only). Returns r, g, b per point.
+std::vector<std::array<int, 3>> surfaceProbe(IOSurfaceRef surface, const std::vector<std::array<int, 2>>& points);

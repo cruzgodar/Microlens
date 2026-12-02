@@ -235,3 +235,27 @@ std::string surfaceCopySelfTest(IOSurfaceRef surface)
 
 	return std::string(allOk ? "ok: " : "FAILED: ") + result;
 }
+
+std::vector<std::array<int, 3>> surfaceProbe(IOSurfaceRef surface, const std::vector<std::array<int, 2>>& points)
+{
+	std::vector<std::array<int, 3>> out;
+	if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, nullptr) != kIOReturnSuccess)
+	{
+		return out;
+	}
+
+	const uint8_t* base = static_cast<const uint8_t*>(IOSurfaceGetBaseAddress(surface));
+	size_t stride = IOSurfaceGetBytesPerRow(surface);
+	int w = (int)IOSurfaceGetWidth(surface);
+	int h = (int)IOSurfaceGetHeight(surface);
+	for (const std::array<int, 2>& p : points)
+	{
+		int x = std::clamp(p[0], 0, w - 1);
+		int y = std::clamp(p[1], 0, h - 1);
+		const uint8_t* px = base + (size_t)y * stride + (size_t)x * 4;
+		out.push_back({ px[2], px[1], px[0] });
+	}
+
+	IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, nullptr);
+	return out;
+}
