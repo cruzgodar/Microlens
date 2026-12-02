@@ -1,0 +1,44 @@
+# Phase 0 notes: WiVRn-macOS runtime validation
+
+Researched 2026-12-01 against orchardxr/wivrn-macos v26.9.5 (released 2026-10-31).
+
+## WiVRn-macOS summary
+
+- **Versions**: server is WiVRn 26.9 (protocol hash `fc26e619b7ab80f8`). The headset client must be **26.9**.
+  Upstream WiVRn's latest is 26.11 (2026-11-28), so a Meta Store install will likely be too new. We sideload
+  `WiVRn-release.apk` from WiVRn/WiVRn v26.9 instead (package `org.meumeu.wivrn.github`).
+- **macOS**: Apple Silicon, macOS 14.2+ (developed on macOS 27; this Mac runs 27.2.1).
+- **Install**: `WiVRn-26.9.5.zip` → `/Applications/WiVRn.app`, ad-hoc signed, quarantine removed with `xattr`.
+  The app starts the server and a private D-Bus; logs are in `~/Library/Logs/WiVRn/`.
+- **Runtime discovery**: once a headset connects, the server sets itself as the active OpenXR runtime. Per app:
+  `XR_RUNTIME_JSON=/Applications/WiVRn.app/Contents/Resources/openxr/1/openxr_wivrn.json`. Apps must run in the
+  same login session as the server (Mach bootstrap IPC), not over ssh.
+- **Wired**: the README describes Wi-Fi + Bonjour only. Upstream's wired procedure applies (TCP 9757):
+  `adb reverse tcp:9757 tcp:9757`, then
+  `adb shell am start -a android.intent.action.VIEW -d "wivrn+tcp://localhost" org.meumeu.wivrn.github`.
+  The fork's TODO records USB use with a Quest 3S, plus one open bug: the first session sometimes drops at
+  `FOCUSED` (control socket reset while sending the app list); a retry worked.
+- **Limitations**: no headset microphone, no `wivrnctl`, dashboard USB/APK pages untested, HEVC/H.264 only,
+  native macOS OpenXR apps "barely tested", not notarized.
+- **"No input forwarding"**: per `docs/wivrn.md`, this is the `uinput` stub (forwarding headset keyboard/mouse into
+  the host OS), not OpenXR controller input. Controller poses go through the Monado driver and may still work.
+  Checkpoint 0.3 confirms this.
+
+## Test app
+
+- WiVRn-macOS builds `tests/metal-xr/xr_metal` but doesn't ship it in the release, and it only draws head-locked
+  colors (no world-locked scene, no controllers). The fork's own docs test with Khronos `hello_xr`.
+- So we use `hello_xr` from OpenXR-SDK-Source `release-1.1.65`, built in `build/phase0/` with `-g Metal`. It draws
+  world-locked cubes in several reference spaces plus a cube on each controller.
+- Xcode 27 doesn't install the Metal shader toolchain by default, and CMake's `FindMetalTools` then disables Metal.
+  hello_xr compiles its shaders at runtime (`newLibrary` from source), so we pass `/usr/bin/true` for
+  `MetalTools_METAL_EXECUTABLE` / `MetalTools_METALLIB_EXECUTABLE`. Phase 1 won't need offline Metal shaders either.
+
+## Rebuild
+
+```sh
+cd build/phase0/OpenXR-SDK-Source
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_TESTS=ON \
+	-DMetalTools_METAL_EXECUTABLE=/usr/bin/true -DMetalTools_METALLIB_EXECUTABLE=/usr/bin/true
+cmake --build build --target hello_xr -j 10
+```
