@@ -58,6 +58,17 @@
 			background: white;
 		}
 
+		/* Mid-gray: copied raw it stays 128,128,128; encoded twice as sRGB it would read about 188. */
+		.gray
+		{
+			position: absolute;
+			bottom: 0;
+			left: 0;
+			right: 0;
+			height: 60px;
+			background: #808080;
+		}
+
 		#info
 		{
 			position: absolute;
@@ -72,11 +83,13 @@
 		<div class="label">LEFT</div>
 		<div class="counter" id="count-left">0</div>
 		<div class="bar" id="bar-left"></div>
+		<div class="gray"></div>
 	</div>
 	<div class="half" id="right">
 		<div class="label">RIGHT</div>
 		<div class="counter" id="count-right">0</div>
 		<div class="bar" id="bar-right"></div>
+		<div class="gray"></div>
 	</div>
 	<div id="info"></div>
 

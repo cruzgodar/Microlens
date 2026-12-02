@@ -1,6 +1,33 @@
-// IOSurfaces from Electron's offscreen shared textures. Phase 2.1: inspection only; the copy into the swapchain
-// comes in Phase 2.2.
+// IOSurfaces from Electron's offscreen shared textures and the copy into the per-eye swapchain images.
+#import <Metal/Metal.h>
+
 #include "surface_blit.h"
+
+#include <algorithm>
+#include <deque>
+#include <mutex>
+
+namespace
+{
+	const size_t ringSize = 3;
+
+	std::mutex g_ringMutex;
+	std::deque<SurfaceFrame> g_ring; // guarded by g_ringMutex
+	uint64_t g_pushCount = 0;        // guarded by g_ringMutex
+	SurfaceFrame g_current;          // OpenXR thread only
+
+	void retain(IOSurfaceRef s)
+	{
+		CFRetain(s);
+		IOSurfaceIncrementUseCount(s);
+	}
+
+	void release(IOSurfaceRef s)
+	{
+		IOSurfaceDecrementUseCount(s);
+		CFRelease(s);
+	}
+}
 
 SurfaceInfo inspectSurface(IOSurfaceRef surface)
 {
@@ -16,4 +43,195 @@ SurfaceInfo inspectSurface(IOSurfaceRef surface)
 	char fourcc[5] = { (char)(f >> 24), (char)(f >> 16), (char)(f >> 8), (char)f, 0 };
 	info.pixelFormat = fourcc;
 	return info;
+}
+
+void surfacePush(IOSurfaceRef surface, uint64_t frameCount)
+{
+	retain(surface);
+	IOSurfaceRef dropped = nullptr;
+	{
+		std::lock_guard<std::mutex> lock(g_ringMutex);
+		g_pushCount++;
+		g_ring.push_back({ surface, g_pushCount, frameCount, std::chrono::steady_clock::now() });
+		if (g_ring.size() > ringSize)
+		{
+			dropped = g_ring.front().surface;
+			g_ring.pop_front();
+		}
+	}
+
+	if (dropped)
+	{
+		release(dropped);
+	}
+}
+
+bool surfaceAcquire(SurfaceFrame& out, bool& fresh)
+{
+	std::deque<SurfaceFrame> taken;
+	{
+		std::lock_guard<std::mutex> lock(g_ringMutex);
+		taken.swap(g_ring);
+	}
+
+	fresh = !taken.empty();
+	if (fresh)
+	{
+		if (g_current.surface)
+		{
+			release(g_current.surface);
+		}
+
+		g_current = taken.back();
+		taken.pop_back();
+		for (SurfaceFrame& f : taken)
+		{
+			release(f.surface);
+		}
+	}
+
+	out = g_current;
+	return g_current.surface != nullptr;
+}
+
+uint64_t surfacePushCount()
+{
+	std::lock_guard<std::mutex> lock(g_ringMutex);
+	return g_pushCount;
+}
+
+void surfaceReset()
+{
+	std::deque<SurfaceFrame> taken;
+	{
+		std::lock_guard<std::mutex> lock(g_ringMutex);
+		taken.swap(g_ring);
+	}
+
+	for (SurfaceFrame& f : taken)
+	{
+		release(f.surface);
+	}
+
+	if (g_current.surface)
+	{
+		release(g_current.surface);
+		g_current = SurfaceFrame {};
+	}
+}
+
+std::string surfaceBlit(id<MTLDevice> device, id<MTLCommandBuffer> cb, IOSurfaceRef surface, id<MTLTexture> left,
+	id<MTLTexture> right)
+{
+	if (IOSurfaceGetPixelFormat(surface) != 'BGRA')
+	{
+		return "surface is not BGRA";
+	}
+
+	if (left.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB && left.pixelFormat != MTLPixelFormatBGRA8Unorm)
+	{
+		return "swapchain format is not BGRA8 (needs a render-pass copy instead of a blit)";
+	}
+
+	NSUInteger width = IOSurfaceGetWidth(surface);
+	NSUInteger height = IOSurfaceGetHeight(surface);
+	MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:left.pixelFormat
+																			  width:width
+																			 height:height
+																		  mipmapped:NO];
+	d.usage = MTLTextureUsageShaderRead;
+	d.storageMode = MTLStorageModeShared;
+	id<MTLTexture> src = [device newTextureWithDescriptor:d iosurface:surface plane:0];
+	if (!src)
+	{
+		return "newTextureWithDescriptor:iosurface: failed";
+	}
+
+	id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+	id<MTLTexture> eyes[2] = { left, right };
+	for (NSUInteger i = 0; i < 2; i++)
+	{
+		NSUInteger eyeWidth = eyes[i].width;
+		NSUInteger x = i * eyeWidth;
+		if (x >= width)
+		{
+			continue;
+		}
+
+		NSUInteger w = std::min(eyeWidth, width - x);
+		NSUInteger h = std::min((NSUInteger)eyes[i].height, height);
+		[blit copyFromTexture:src
+				  sourceSlice:0
+				  sourceLevel:0
+				 sourceOrigin:MTLOriginMake(x, 0, 0)
+				   sourceSize:MTLSizeMake(w, h, 1)
+					toTexture:eyes[i]
+			 destinationSlice:0
+			 destinationLevel:0
+			destinationOrigin:MTLOriginMake(0, 0, 0)];
+	}
+
+	[blit endEncoding];
+	return "";
+}
+
+std::string surfaceCopySelfTest(IOSurfaceRef surface)
+{
+	id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+	id<MTLCommandQueue> queue = [device newCommandQueue];
+	NSUInteger eyeWidth = IOSurfaceGetWidth(surface) / 2;
+	NSUInteger eyeHeight = IOSurfaceGetHeight(surface);
+	MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB
+																			  width:eyeWidth
+																			 height:eyeHeight
+																		  mipmapped:NO];
+	d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+	d.storageMode = MTLStorageModeShared;
+	id<MTLTexture> eyes[2] = { [device newTextureWithDescriptor:d], [device newTextureWithDescriptor:d] };
+
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	std::string error = surfaceBlit(device, cb, surface, eyes[0], eyes[1]);
+	if (!error.empty())
+	{
+		return "FAILED: " + error;
+	}
+
+	[cb commit];
+	[cb waitUntilCompleted];
+
+	// Upper area of each half (red / blue) and the gray strip at the bottom.
+	struct Probe
+	{
+		int eye;
+		NSUInteger x;
+		NSUInteger y;
+		int r;
+		int g;
+		int b;
+		const char* name;
+	};
+	const Probe probes[4] = {
+		{ 0, eyeWidth * 3 / 4, 150, 255, 0, 0, "left red" },
+		{ 1, eyeWidth * 3 / 4, 150, 0, 0, 255, "right blue" },
+		{ 0, eyeWidth / 2, eyeHeight - 30, 128, 128, 128, "left gray" },
+		{ 1, eyeWidth / 2, eyeHeight - 30, 128, 128, 128, "right gray" },
+	};
+
+	std::string result;
+	bool allOk = true;
+	for (const Probe& p : probes)
+	{
+		uint8_t px[4] = {};
+		[eyes[p.eye] getBytes:px bytesPerRow:eyeWidth * 4 fromRegion:MTLRegionMake2D(p.x, p.y, 1, 1) mipmapLevel:0];
+		int r = px[2];
+		int g = px[1];
+		int b = px[0];
+		bool ok = std::abs(r - p.r) <= 3 && std::abs(g - p.g) <= 3 && std::abs(b - p.b) <= 3;
+		allOk &= ok;
+		char buf[96];
+		snprintf(buf, sizeof(buf), "%s%s (%d,%d,%d)%s", result.empty() ? "" : ", ", p.name, r, g, b, ok ? "" : " MISMATCH");
+		result += buf;
+	}
+
+	return std::string(allOk ? "ok: " : "FAILED: ") + result;
 }

@@ -23,3 +23,18 @@
 - Surface: `BGRA` IOSurface, 4952 × 2594, 19840 bytes/row (padded from 19808), single plane, color space
   bt709 primaries / sRGB transfer / full range. So the bytes are already sRGB-encoded: Phase 2.2 must copy raw
   values into the `BGRA8Unorm_sRGB` swapchain, not re-encode.
+
+## Phase 2.2: IOSurface to swapchain
+
+- The paint handler calls `addon.submitSurface(handle, frameCount)`, which `CFRetain`s the IOSurface (and bumps its
+  use count) into a 3-slot ring, then releases Electron's texture immediately, as the plan says.
+- The OpenXR thread takes the newest surface each frame (older ones released), wraps it with
+  `newTextureWithDescriptor:iosurface:plane:` using the **swapchain's** format (`BGRA8Unorm_sRGB`, same bytes as
+  the surface's `BGRA`), and blit-copies each half into that eye's image. Matching formats mean the blit copies
+  raw values, so no render pass is needed. Swapchains now also have `TRANSFER_DST` usage.
+- No new surface since the last frame: the previous one is copied again (counted as stale). Until the first paint
+  arrives, the pose test scene is shown.
+- Copy self-test on the stereo-colors page (frame 10+): red (255,0,0), blue (0,0,255) and mid-gray
+  (128,128,128) arrive unchanged; double sRGB encoding would have read ~188 for the gray.
+- Open risk: Electron's texture is released right after retaining the surface. If Chromium reuses that IOSurface
+  for a later frame before the copy runs, the headset would show tearing. Watch for it at Checkpoint 2.2.

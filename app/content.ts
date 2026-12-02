@@ -1,4 +1,5 @@
-// The hidden offscreen window that renders the page on the Mac's GPU. Phase 2.1: paint events and their textures.
+// The hidden offscreen window that renders the page on the Mac's GPU. Each paint's IOSurface goes to the addon,
+// which copies its halves into the eyes.
 import { BrowserWindow, OffscreenSharedTexture } from "electron";
 import { log } from "./log";
 
@@ -20,6 +21,13 @@ export interface SurfaceInfo
 	inUse: boolean;
 }
 
+export interface SurfaceSink
+{
+	inspectSurface(handle: Buffer): SurfaceInfo;
+	submitSurface(handle: Buffer, frameCount: number): void;
+	verifySurfaceCopy(handle: Buffer): string;
+}
+
 // If Electron won't give us the full side-by-side size, fall back to this fraction of the per-eye size.
 const fallbackScale = 0.7;
 
@@ -32,7 +40,7 @@ interface PaintWindow
 	dirtyFull: number;
 }
 
-export function createContentWindow(url: string, session: SessionInfo, inspectSurface: (handle: Buffer) => SurfaceInfo): BrowserWindow
+export function createContentWindow(url: string, session: SessionInfo, sink: SurfaceSink): BrowserWindow
 {
 	let width = session.eyeWidth * 2;
 	let height = session.eyeHeight;
@@ -60,6 +68,7 @@ export function createContentWindow(url: string, session: SessionInfo, inspectSu
 	log(`content frame rate set to ${frameRate}, reads back ${win.webContents.getFrameRate()}`);
 
 	let firstPaint = true;
+	let verifyNextFrame = false;
 	let lastSize = "";
 	let checkedSize = false;
 	let stats: PaintWindow = { start: Date.now(), paints: 0, frameGaps: 0, lastFrameCount: -1, dirtyFull: 0 };
@@ -92,8 +101,12 @@ export function createContentWindow(url: string, session: SessionInfo, inspectSu
 				log(`first paint: handle keys ${Object.keys(info.handle).join(", ")}, ioSurface Buffer ${info.handle.ioSurface?.length ?? "missing"} bytes`);
 				if (info.handle.ioSurface)
 				{
-					const s = inspectSurface(info.handle.ioSurface);
+					const s = sink.inspectSurface(info.handle.ioSurface);
 					log(`first paint: IOSurface id ${s.id}, ${s.width}x${s.height}, format '${s.pixelFormat}', ${s.bytesPerRow} bytes/row, ${s.planes} planes, in use ${s.inUse}`);
+					if (url.endsWith("stereo-colors.html"))
+					{
+						verifyNextFrame = true;
+					}
 				}
 			}
 
@@ -129,6 +142,19 @@ export function createContentWindow(url: string, session: SessionInfo, inspectSu
 			if (dirty.width >= info.codedSize.width && dirty.height >= info.codedSize.height)
 			{
 				stats.dirtyFull++;
+			}
+
+			// Check the copy on a later frame, once the page has rendered its content (not the blank first paint).
+			if (verifyNextFrame && info.handle.ioSurface && frameCount !== undefined && frameCount >= 10)
+			{
+				verifyNextFrame = false;
+				log(`surface copy self-test: ${sink.verifySurfaceCopy(info.handle.ioSurface)}`);
+			}
+
+			// The addon retains the IOSurface, so the texture can be released right after.
+			if (info.widgetType === "frame" && info.handle.ioSurface)
+			{
+				sink.submitSurface(info.handle.ioSurface, frameCount ?? 0);
 			}
 
 			stats.paints++;

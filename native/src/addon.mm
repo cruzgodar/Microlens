@@ -137,18 +137,27 @@ static Napi::Value GetStats(const Napi::CallbackInfo& info)
 	return out;
 }
 
-// inspectSurface(handle): handle is Electron's textureInfo.handle.ioSurface, a Buffer holding an IOSurfaceRef that is
-// valid in this (main) process while the texture is unreleased.
+// Electron's textureInfo.handle.ioSurface is a Buffer holding an IOSurfaceRef, valid in this (main) process while
+// the texture is unreleased. Returns nullptr (with a JS exception pending) if the argument isn't one.
+static IOSurfaceRef surfaceArg(const Napi::CallbackInfo& info, const char* fn)
+{
+	if (info.Length() < 1 || !info[0].IsBuffer() || info[0].As<Napi::Buffer<uint8_t>>().Length() != sizeof(IOSurfaceRef))
+	{
+		Napi::TypeError::New(info.Env(), std::string(fn) + " needs textureInfo.handle.ioSurface (an 8-byte Buffer)").ThrowAsJavaScriptException();
+		return nullptr;
+	}
+
+	return *reinterpret_cast<IOSurfaceRef*>(info[0].As<Napi::Buffer<uint8_t>>().Data());
+}
+
 static Napi::Value InspectSurface(const Napi::CallbackInfo& info)
 {
 	Napi::Env env = info.Env();
-	if (info.Length() < 1 || !info[0].IsBuffer() || info[0].As<Napi::Buffer<uint8_t>>().Length() != sizeof(IOSurfaceRef))
+	IOSurfaceRef surface = surfaceArg(info, "inspectSurface(handle)");
+	if (!surface)
 	{
-		Napi::TypeError::New(env, "inspectSurface(handle) needs an 8-byte IOSurfaceRef Buffer").ThrowAsJavaScriptException();
 		return env.Undefined();
 	}
-
-	IOSurfaceRef surface = *reinterpret_cast<IOSurfaceRef*>(info[0].As<Napi::Buffer<uint8_t>>().Data());
 	SurfaceInfo si = inspectSurface(surface);
 	Napi::Object out = Napi::Object::New(env);
 	out.Set("id", Napi::Number::New(env, si.id));
@@ -161,6 +170,38 @@ static Napi::Value InspectSurface(const Napi::CallbackInfo& info)
 	return out;
 }
 
+// submitSurface(handle, frameCount): retains the surface for the OpenXR thread. The caller can release Electron's
+// texture right after this returns.
+static Napi::Value SubmitSurface(const Napi::CallbackInfo& info)
+{
+	Napi::Env env = info.Env();
+	IOSurfaceRef surface = surfaceArg(info, "submitSurface(handle, frameCount)");
+	if (!surface)
+	{
+		return env.Undefined();
+	}
+
+	uint64_t frameCount = info.Length() > 1 && info[1].IsNumber() ? (uint64_t)info[1].As<Napi::Number>().Int64Value() : 0;
+	surfacePush(surface, frameCount);
+	return env.Undefined();
+}
+
+// verifySurfaceCopy(handle): one-time diagnostic for the stereo-colors test page; blocks for one GPU copy.
+static Napi::Value VerifySurfaceCopy(const Napi::CallbackInfo& info)
+{
+	Napi::Env env = info.Env();
+	IOSurfaceRef surface = surfaceArg(info, "verifySurfaceCopy(handle)");
+	if (!surface)
+	{
+		return env.Undefined();
+	}
+
+	@autoreleasepool
+	{
+		return Napi::String::New(env, surfaceCopySelfTest(surface));
+	}
+}
+
 static Napi::Object Init(Napi::Env env, Napi::Object exports)
 {
 	exports.Set("hello", Napi::Function::New(env, Hello));
@@ -168,6 +209,8 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("stop", Napi::Function::New(env, Stop));
 	exports.Set("getStats", Napi::Function::New(env, GetStats));
 	exports.Set("inspectSurface", Napi::Function::New(env, InspectSurface));
+	exports.Set("submitSurface", Napi::Function::New(env, SubmitSurface));
+	exports.Set("verifySurfaceCopy", Napi::Function::New(env, VerifySurfaceCopy));
 
 	// If the process exits without stop(), end the session and join the thread so the runtime sees a clean exit.
 	env.AddCleanupHook([]()

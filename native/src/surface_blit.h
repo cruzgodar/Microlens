@@ -1,8 +1,12 @@
-// IOSurfaces from Electron's offscreen shared textures. Phase 2.1: inspection only.
+// IOSurfaces from Electron's offscreen shared textures: a small ring of the latest ones, and the copy of each half
+// into that eye's swapchain image.
 #pragma once
 
+#import <Metal/Metal.h>
 #include <IOSurface/IOSurfaceRef.h>
 
+#include <chrono>
+#include <cstdint>
 #include <string>
 
 struct SurfaceInfo
@@ -17,3 +21,34 @@ struct SurfaceInfo
 };
 
 SurfaceInfo inspectSurface(IOSurfaceRef surface);
+
+struct SurfaceFrame
+{
+	IOSurfaceRef surface = nullptr; // valid until the next surfaceAcquire / surfaceReset on the same thread
+	uint64_t seq = 0;               // 1, 2, 3... in arrival order
+	uint64_t frameCount = 0;        // Electron's metadata.frameCount
+	std::chrono::steady_clock::time_point arrived;
+};
+
+// Any thread (the JS thread, from the paint handler). Retains the surface; keeps at most 3, dropping the oldest.
+void surfacePush(IOSurfaceRef surface, uint64_t frameCount);
+
+// OpenXR thread. The newest pushed surface (fresh = true), or the last one again if nothing new arrived
+// (fresh = false). Older ones are released. Returns false if no surface has arrived yet.
+bool surfaceAcquire(SurfaceFrame& out, bool& fresh);
+
+// Total surfaces pushed so far.
+uint64_t surfacePushCount();
+
+// Releases every retained surface.
+void surfaceReset();
+
+// Copies the left half of surface into left and the right half into right. The surface is wrapped with the
+// swapchain's pixel format (same bytes, BGRA vs BGRA_sRGB label) so the blit copies raw values and the page's
+// sRGB-encoded bytes are not encoded twice. Returns an error or "".
+std::string surfaceBlit(id<MTLDevice> device, id<MTLCommandBuffer> cb, IOSurfaceRef surface, id<MTLTexture> left,
+	id<MTLTexture> right);
+
+// Diagnostic, blocking: copies surface into two offscreen eye textures and checks known pixels of
+// test-pages/stereo-colors.html (red, blue, and the mid-gray strip that would read ~188 if sRGB-encoded twice).
+std::string surfaceCopySelfTest(IOSurfaceRef surface);

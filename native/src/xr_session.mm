@@ -1,9 +1,11 @@
-// OpenXR instance, session, swapchains and frame thread. Phase 1.4: draws the pose test scene with the located views.
+// OpenXR instance, session, swapchains and frame thread. Copies the newest page frame (left/right halves) into the
+// eyes once Electron has painted; until then draws the pose test scene.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
+#include "surface_blit.h"
 #include "test_scene.h"
 #include "xr_session.h"
 #include "xr_util.h"
@@ -60,6 +62,10 @@ namespace
 		uint64_t windowFrames = 0;
 		uint64_t windowDropped = 0;
 		uint64_t windowNoLayer = 0;
+		uint64_t windowPageFrames = 0; // frames that showed a page surface
+		uint64_t windowStale = 0;      // ...of which reused the previous surface
+		double windowAgeMs = 0;        // sum of surface age (paint arrival to submit) over page frames
+		uint64_t pushCountAtStart = 0;
 		double windowWaitMs = 0;
 		XrTime lastDisplayTime = 0;
 	};
@@ -335,7 +341,7 @@ namespace
 		{
 			Eye& eye = s.eyes[i];
 			XrSwapchainCreateInfo ci { XR_TYPE_SWAPCHAIN_CREATE_INFO };
-			ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+			ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
 			ci.format = format;
 			ci.sampleCount = 1;
 			ci.width = (uint32_t)eye.width;
@@ -576,7 +582,33 @@ namespace
 				@autoreleasepool
 				{
 					id<MTLCommandBuffer> cb = [s.queue commandBuffer];
-					for (int i = 0; i < 2; i++)
+					SurfaceFrame page;
+					bool fresh = false;
+					bool usedPage = false;
+					if (acquired[0] && acquired[1] && surfaceAcquire(page, fresh))
+					{
+						std::string error = surfaceBlit(s.device, cb, page.surface, s.eyes[0].images[index[0]], s.eyes[1].images[index[1]]);
+						if (error.empty())
+						{
+							usedPage = true;
+							c.windowPageFrames++;
+							c.windowStale += fresh ? 0 : 1;
+							c.windowAgeMs += std::chrono::duration<double, std::milli>(Clock::now() - page.arrived).count();
+							if (g_loggedOnce.insert("first-page-frame").second)
+							{
+								logf("first page frame in the headset (surface %u, Electron frameCount %llu)", IOSurfaceGetID(page.surface),
+									(unsigned long long)page.frameCount);
+							}
+						}
+
+						else if (g_loggedOnce.insert("blit:" + error).second)
+						{
+							logf("page copy failed: %s; showing the test scene", error.c_str());
+							setError(error);
+						}
+					}
+
+					for (int i = 0; i < 2 && !usedPage; i++)
 					{
 						if (acquired[i])
 						{
@@ -672,7 +704,18 @@ namespace
 				(unsigned long long)c.windowNoLayer, waitMs, sessionStateString(s.state).c_str());
 		}
 
-		c = Counters { Clock::now(), 0, 0, 0, 0, c.lastDisplayTime };
+		uint64_t pushes = surfacePushCount();
+		if (pushes > c.pushCountAtStart || c.windowPageFrames > 0)
+		{
+			logf("page: %.1f paints/s received, %llu frames submitted with a page surface, %llu reused a stale surface, surface age at submit avg %.1f ms",
+				(pushes - c.pushCountAtStart) / elapsed, (unsigned long long)c.windowPageFrames, (unsigned long long)c.windowStale,
+				c.windowPageFrames > 0 ? c.windowAgeMs / c.windowPageFrames : 0.0);
+		}
+
+		Counters next;
+		next.lastDisplayTime = c.lastDisplayTime;
+		next.pushCountAtStart = pushes;
+		c = next;
 	}
 
 	void teardown(Session& s)
@@ -837,6 +880,8 @@ namespace xr
 		{
 			g_thread.join();
 		}
+
+		surfaceReset();
 	}
 
 	Stats getStats()
