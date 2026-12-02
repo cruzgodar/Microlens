@@ -259,3 +259,31 @@ std::vector<std::array<int, 3>> surfaceProbe(IOSurfaceRef surface, const std::ve
 	IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, nullptr);
 	return out;
 }
+
+bool surfaceReadTag(IOSurfaceRef surface, uint64_t& id)
+{
+	if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, nullptr) != kIOReturnSuccess)
+	{
+		return false;
+	}
+
+	const uint8_t* row = static_cast<const uint8_t*>(IOSurfaceGetBaseAddress(surface))
+		+ (IOSurfaceGetHeight(surface) - 1) * IOSurfaceGetBytesPerRow(surface);
+	bool ok = IOSurfaceGetWidth(surface) >= 8;
+	uint64_t value = 0;
+	for (int i = 0; i < 8 && ok; i++)
+	{
+		const uint8_t* px = row + i * 4; // BGRA
+		uint8_t r = px[2];
+		ok = px[1] == 255 - r && std::abs((int)px[0] - 0x5a) <= 1;
+		value |= (uint64_t)r << (8 * i);
+	}
+
+	IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, nullptr);
+	if (ok)
+	{
+		id = value;
+	}
+
+	return ok;
+}

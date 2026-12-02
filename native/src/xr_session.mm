@@ -10,6 +10,7 @@
 #include "xr_session.h"
 #include "xr_util.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -34,6 +35,17 @@ namespace
 		id<MTLTexture> depth = nil;
 	};
 
+	// The views sent to the page for one OpenXR frame, kept so the frame the page renders can be submitted with
+	// exactly the pose it was rendered from.
+	struct SentPose
+	{
+		uint64_t id = 0;
+		XrSpace space = XR_NULL_HANDLE;
+		XrView views[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } };
+	};
+
+	const size_t sentPoseCount = 16;
+
 	struct Session
 	{
 		XrInstance instance = XR_NULL_HANDLE;
@@ -51,6 +63,7 @@ namespace
 		bool floorFromStage = false;
 		bool sessionInfoSent = false;
 		uint64_t frameId = 0;
+		std::vector<SentPose> sentPoses = std::vector<SentPose>(sentPoseCount);
 		PFN_xrConvertTimespecTimeToTimeKHR toXrTime = nullptr;
 		Clock::time_point lastPoseEmit {};
 		XrSessionState state = XR_SESSION_STATE_UNKNOWN;
@@ -71,6 +84,11 @@ namespace
 		uint64_t pushCountAtStart = 0;
 		uint64_t pageFramesSent = 0;    // view messages sent to the page
 		uint64_t pageFramesInvalid = 0; // ...skipped because the views weren't valid
+		uint64_t tagMatched = 0;        // page frames submitted with the pose they were rendered from
+		uint64_t tagAgeSum = 0;         // sum over matched frames of (submit frame id - rendered frame id)
+		uint64_t tagAgeMax = 0;
+		uint64_t tagUnreadable = 0;     // page frames whose id tag couldn't be read (submitted with the current pose)
+		uint64_t tagUnmatched = 0;      // tag read but its pose is older than the last 16 frames
 		double windowWaitMs = 0;
 		XrTime lastDisplayTime = 0;
 	};
@@ -81,7 +99,7 @@ namespace
 	std::thread g_thread;
 	std::atomic<bool> g_running { false };
 	std::atomic<bool> g_stopRequested { false };
-	std::atomic<double> g_latencyFrames { 2.0 }; // page views are predicted this many display periods ahead
+	std::atomic<double> g_latencyFrames { 1.0 }; // page views are predicted this many display periods ahead
 	std::atomic<bool> g_fakeViews { false };     // debug: synthetic page views while the real ones are invalid
 	std::set<std::string> g_loggedOnce; // OpenXR thread only
 
@@ -624,8 +642,20 @@ namespace
 			logf("page views: base %s, predicted %.2f periods ahead; first message %s", stage ? "STAGE" : "LOCAL", g_latencyFrames.load(), buf);
 		}
 
+		SentPose& sent = s.sentPoses[s.frameId % sentPoseCount];
+		sent.id = s.frameId;
+		sent.space = base;
+		sent.views[0] = views[0];
+		sent.views[1] = views[1];
+
 		emit("frame", buf);
 		c.pageFramesSent++;
+	}
+
+	const SentPose* findSentPose(const Session& s, uint64_t id)
+	{
+		const SentPose& p = s.sentPoses[id % sentPoseCount];
+		return p.id == id && p.space != XR_NULL_HANDLE ? &p : nullptr;
 	}
 
 	void renderFrame(Session& s, Counters& c)
@@ -673,6 +703,7 @@ namespace
 			updateFloor(s, fs.predictedDisplayTime);
 			emitPose(s, fs.predictedDisplayTime);
 
+			// Current views in LOCAL: for the test scene, and as the fallback pose for an untagged page frame.
 			XrViewLocateInfo li { XR_TYPE_VIEW_LOCATE_INFO };
 			li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
 			li.displayTime = fs.predictedDisplayTime;
@@ -683,7 +714,45 @@ namespace
 			bool located = check(xrLocateViews(s.session, &li, &vs, 2, &n, views), "xrLocateViews", true);
 			bool valid = located && n == 2 && (vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT);
 
-			if (valid)
+			// The newest page frame, and the pose it was rendered from (by the frame id stamped into it).
+			SurfaceFrame page;
+			bool fresh = false;
+			bool havePage = surfaceAcquire(page, fresh);
+			const SentPose* rendered = nullptr;
+			if (havePage)
+			{
+				uint64_t tag = 0;
+				if (!surfaceReadTag(page.surface, tag))
+				{
+					c.tagUnreadable++;
+					if (g_loggedOnce.insert("tag-unreadable").second)
+					{
+						logf("page frame without a frame id tag (normal before the page's XR session starts); submitting it with the current pose");
+					}
+				}
+
+				else if ((rendered = findSentPose(s, tag)) == nullptr)
+				{
+					c.tagUnmatched++;
+					if (g_loggedOnce.insert("tag-unmatched").second)
+					{
+						logf("WARNING: page frame %llu is older than the last %zu poses (now %llu); submitting it with the current pose",
+							(unsigned long long)tag, sentPoseCount, (unsigned long long)s.frameId);
+					}
+				}
+
+				else
+				{
+					uint64_t age = s.frameId - tag;
+					c.tagMatched++;
+					c.tagAgeSum += age;
+					c.tagAgeMax = std::max(c.tagAgeMax, age);
+				}
+			}
+
+			// A page frame is submitted with its rendered pose, or with the current one if its tag didn't match.
+			bool usePage = havePage && (rendered != nullptr || valid);
+			if (usePage || valid)
 			{
 				uint32_t index[2] = { 0, 0 };
 				bool acquired[2] = { false, false };
@@ -699,18 +768,17 @@ namespace
 					}
 				}
 
+				bool drewPage = false;
+				bool drewScene = false;
 				@autoreleasepool
 				{
 					id<MTLCommandBuffer> cb = [s.queue commandBuffer];
-					SurfaceFrame page;
-					bool fresh = false;
-					bool usedPage = false;
-					if (acquired[0] && acquired[1] && surfaceAcquire(page, fresh))
+					if (usePage && acquired[0] && acquired[1])
 					{
 						std::string error = surfaceBlit(s.device, cb, page.surface, s.eyes[0].images[index[0]], s.eyes[1].images[index[1]]);
 						if (error.empty())
 						{
-							usedPage = true;
+							drewPage = true;
 							c.windowPageFrames++;
 							c.windowStale += fresh ? 0 : 1;
 							c.windowAgeMs += std::chrono::duration<double, std::milli>(Clock::now() - page.arrived).count();
@@ -728,12 +796,14 @@ namespace
 						}
 					}
 
-					for (int i = 0; i < 2 && !usedPage; i++)
+					if (!drewPage && valid && acquired[0] && acquired[1])
 					{
-						if (acquired[i])
+						for (int i = 0; i < 2; i++)
 						{
 							testSceneDraw(s.scene, cb, s.eyes[i].images[index[i]], s.eyes[i].depth, views[i], s.floorY);
 						}
+
+						drewScene = true;
 					}
 
 					[cb commit];
@@ -741,23 +811,26 @@ namespace
 
 				for (int i = 0; i < 2; i++)
 				{
-					if (!acquired[i])
+					if (acquired[i])
 					{
-						continue;
+						XrSwapchainImageReleaseInfo ri { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+						check(xrReleaseSwapchainImage(s.eyes[i].swapchain, &ri), "xrReleaseSwapchainImage", true);
 					}
-
-					XrSwapchainImageReleaseInfo ri { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
-					check(xrReleaseSwapchainImage(s.eyes[i].swapchain, &ri), "xrReleaseSwapchainImage", true);
-					projViews[i].pose = views[i].pose;
-					projViews[i].fov = views[i].fov;
-					projViews[i].subImage.swapchain = s.eyes[i].swapchain;
-					projViews[i].subImage.imageRect = { { 0, 0 }, { s.eyes[i].width, s.eyes[i].height } };
-					projViews[i].subImage.imageArrayIndex = 0;
 				}
 
-				if (acquired[0] && acquired[1])
+				if (drewPage || drewScene)
 				{
-					layer.space = s.localSpace;
+					const XrView* layerViews = drewPage && rendered ? rendered->views : views;
+					for (int i = 0; i < 2; i++)
+					{
+						projViews[i].pose = layerViews[i].pose;
+						projViews[i].fov = layerViews[i].fov;
+						projViews[i].subImage.swapchain = s.eyes[i].swapchain;
+						projViews[i].subImage.imageRect = { { 0, 0 }, { s.eyes[i].width, s.eyes[i].height } };
+						projViews[i].subImage.imageArrayIndex = 0;
+					}
+
+					layer.space = drewPage && rendered ? rendered->space : s.localSpace;
 					layer.viewCount = 2;
 					layer.views = projViews;
 					layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&layer));
@@ -825,6 +898,13 @@ namespace
 		}
 
 		uint64_t pushes = surfacePushCount();
+		if (c.windowPageFrames > 0)
+		{
+			logf("pose match: %llu page frames submitted with their rendered pose, frame age mean %.2f max %llu frames; untagged %llu, too old %llu",
+				(unsigned long long)c.tagMatched, c.tagMatched > 0 ? (double)c.tagAgeSum / (double)c.tagMatched : 0.0,
+				(unsigned long long)c.tagAgeMax, (unsigned long long)c.tagUnreadable, (unsigned long long)c.tagUnmatched);
+		}
+
 		if (pushes > c.pushCountAtStart || c.windowPageFrames > 0)
 		{
 			logf("page: %.1f paints/s received, %llu frames submitted with a page surface, %llu reused a stale surface, surface age at submit avg %.1f ms; view messages sent %llu (invalid %llu), latency %.2f periods",

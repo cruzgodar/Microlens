@@ -97,7 +97,9 @@ function resolveUrl(arg: string | undefined): string
 }
 
 const latencyArg = process.argv.find((arg) => arg.startsWith("--pipeline-latency="));
-const pipelineLatency = latencyArg ? Number(latencyArg.slice("--pipeline-latency=".length)) : 2;
+// 1: the page's frame is submitted one OpenXR frame after its views were sent (measured), so rendering for one
+// period past the current display time matches the frame it is shown in.
+const pipelineLatency = latencyArg ? Number(latencyArg.slice("--pipeline-latency=".length)) : 1;
 
 const contentUrl = resolveUrl(process.argv.find((arg) => arg.startsWith("--url="))?.slice("--url=".length));
 

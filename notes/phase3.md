@@ -99,3 +99,25 @@ the composited surface found the cube's yellow face (242, 217, 77) at the center
   ±45° FOV, 63 mm IPD, so the pipeline can be tested without wearing the headset.
 - Still pending for 3.3: our projection layer is submitted with the pose located at the current frame's display
   time, not the pose the page rendered with.
+
+## Checkpoint 3.2 result and diagnosis
+
+User: tracking "technically works" (world-locked, right scale and depth when still), but shaking the head
+jittered badly; latency 3 unusable, 1 bad. Logs ruled out delivery (steady 90 paints/s, 0–10 stale/s, surface
+age ~10 ms). Cause: frames were submitted with the current frame's freshly predicted pose instead of the pose
+they were rendered with; the mismatch grows with `pipelineLatency` and varies frame to frame.
+
+## Phase 3.3: each frame submitted with its rendered pose
+
+- After each `runHostFrame` the page glue stamps the frame id into the 8 bottom-left pixels of the left eye with
+  scissored clears on the canvas's default framebuffer (red = byte, green = 255 − byte, blue = 0x5A; GL state
+  saved and restored, dither off while stamping).
+- The addon keeps the last 16 sent poses (views + base space). For the surface it submits, it reads the tag
+  (CPU, `IOSurfaceLock` read-only, 8 pixels), finds that frame's pose and submits the projection layer with those
+  views in that space (STAGE). No match or no tag: current LOCAL views, counted and logged once.
+- Frames with a matched pose are submitted even while the headset's current views are invalid, so
+  `--debug-fake-views` now exercises the whole path.
+- Measured: every page frame matched once the session runs; **frame age 1–2 frames** (mean 1.0–1.9, drifting with
+  paint/frame phase); the only untagged frames are pre-session page content.
+- **Default `pipelineLatency` changed from 2 to 1**: a page frame is submitted one OpenXR frame after its views
+  were sent, so predicting one period ahead matches the frame it's shown in.

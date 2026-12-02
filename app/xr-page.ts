@@ -226,6 +226,62 @@ function prepareLayer(): boolean
 	return true;
 }
 
+// --- frame id tag: 8 pixels in the bottom-left corner of the left eye ---
+
+// Pixel i holds byte i of the frame id (little-endian) in red, its complement in green and 0x5A in blue, so the
+// addon can tell a real tag from page content. Drawn with scissored clears into the canvas after the page's frame.
+const tagMarker = 0x5a;
+
+function stampFrameId(id: number): void
+{
+	const layer = baseLayer();
+	if (!layer)
+	{
+		return;
+	}
+
+	const gl = layer.context;
+	const webgl2 = typeof WebGL2RenderingContext !== "undefined" && gl instanceof WebGL2RenderingContext;
+	const bindingEnum = webgl2 ? (gl as WebGL2RenderingContext).DRAW_FRAMEBUFFER_BINDING : gl.FRAMEBUFFER_BINDING;
+	const targetEnum = webgl2 ? (gl as WebGL2RenderingContext).DRAW_FRAMEBUFFER : gl.FRAMEBUFFER;
+
+	const framebuffer = gl.getParameter(bindingEnum);
+	const scissorTest = gl.isEnabled(gl.SCISSOR_TEST);
+	const dither = gl.isEnabled(gl.DITHER);
+	const scissorBox = gl.getParameter(gl.SCISSOR_BOX);
+	const clearColor = gl.getParameter(gl.COLOR_CLEAR_VALUE);
+	const colorMask = gl.getParameter(gl.COLOR_WRITEMASK);
+
+	gl.bindFramebuffer(targetEnum, null);
+	gl.enable(gl.SCISSOR_TEST);
+	gl.disable(gl.DITHER);
+	gl.colorMask(true, true, true, true);
+	let rest = id;
+	for (let i = 0; i < 8; i++)
+	{
+		const byte = rest % 256;
+		rest = Math.floor(rest / 256);
+		gl.scissor(i, 0, 1, 1);
+		gl.clearColor(byte / 255, (255 - byte) / 255, tagMarker / 255, 1);
+		gl.clear(gl.COLOR_BUFFER_BIT);
+	}
+
+	gl.colorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
+	gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
+	gl.scissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
+	if (dither)
+	{
+		gl.enable(gl.DITHER);
+	}
+
+	if (!scissorTest)
+	{
+		gl.disable(gl.SCISSOR_TEST);
+	}
+
+	gl.bindFramebuffer(targetEnum, framebuffer);
+}
+
 // --- frame driver: one page XR frame per OpenXR frame, with that frame's predicted views ---
 
 const hostFrame: XRHostFrame = {
@@ -264,6 +320,7 @@ bridge.onFrame((json: string) =>
 	// The layer becomes active during the first frame, so that frame still renders off-screen.
 	prepareLayer();
 	device.runHostFrame(hostFrame);
+	stampFrameId(message.id);
 
 	frames++;
 	aheadSum += message.aheadMs;
