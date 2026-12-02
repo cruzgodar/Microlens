@@ -46,6 +46,7 @@ namespace
 		TestScene scene;
 		float floorY = -1.6f; // LOCAL-space floor height; replaced by the STAGE origin once it is located
 		bool floorFromStage = false;
+		bool sessionInfoSent = false;
 		Clock::time_point lastPoseEmit {};
 		XrSessionState state = XR_SESSION_STATE_UNKNOWN;
 		bool sessionRunning = false;
@@ -518,6 +519,17 @@ namespace
 		}
 
 		c.windowWaitMs += std::chrono::duration<double, std::milli>(Clock::now() - waitStart).count();
+
+		// Once the display period is known, tell JS the per-eye size and refresh rate (sizes the content window).
+		if (!s.sessionInfoSent && fs.predictedDisplayPeriod > 0)
+		{
+			s.sessionInfoSent = true;
+			double hz = 1e9 / (double)fs.predictedDisplayPeriod;
+			char buf[160];
+			snprintf(buf, sizeof(buf), "{\"eyeWidth\":%d,\"eyeHeight\":%d,\"refreshHz\":%.3f}", s.eyes[0].width, s.eyes[0].height, hz);
+			logf("display period %.3f ms (%.2f Hz)", fs.predictedDisplayPeriod / 1e6, hz);
+			emit("session", buf);
+		}
 
 		XrFrameBeginInfo bi { XR_TYPE_FRAME_BEGIN_INFO };
 		if (!check(xrBeginFrame(s.session, &bi), "xrBeginFrame", true))

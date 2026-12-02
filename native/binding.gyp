@@ -8,7 +8,8 @@
 			"sources": [
 				"src/addon.mm",
 				"src/xr_session.mm",
-				"src/test_scene.mm"
+				"src/test_scene.mm",
+				"src/surface_blit.mm"
 			],
 			"include_dirs": [
 				"<!(node -p \"require('node-addon-api').include_dir\")",
@@ -22,6 +23,7 @@
 			"libraries": [
 				"<(openxr_dir)/lib/libopenxr_loader.dylib",
 				"-framework Foundation",
+				"-framework IOSurface",
 				"-framework Metal"
 			],
 			"xcode_settings": {

@@ -5,6 +5,7 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
+#include "surface_blit.h"
 #include "xr_session.h"
 #include "xr_util.h"
 
@@ -136,12 +137,37 @@ static Napi::Value GetStats(const Napi::CallbackInfo& info)
 	return out;
 }
 
+// inspectSurface(handle): handle is Electron's textureInfo.handle.ioSurface, a Buffer holding an IOSurfaceRef that is
+// valid in this (main) process while the texture is unreleased.
+static Napi::Value InspectSurface(const Napi::CallbackInfo& info)
+{
+	Napi::Env env = info.Env();
+	if (info.Length() < 1 || !info[0].IsBuffer() || info[0].As<Napi::Buffer<uint8_t>>().Length() != sizeof(IOSurfaceRef))
+	{
+		Napi::TypeError::New(env, "inspectSurface(handle) needs an 8-byte IOSurfaceRef Buffer").ThrowAsJavaScriptException();
+		return env.Undefined();
+	}
+
+	IOSurfaceRef surface = *reinterpret_cast<IOSurfaceRef*>(info[0].As<Napi::Buffer<uint8_t>>().Data());
+	SurfaceInfo si = inspectSurface(surface);
+	Napi::Object out = Napi::Object::New(env);
+	out.Set("id", Napi::Number::New(env, si.id));
+	out.Set("width", Napi::Number::New(env, (double)si.width));
+	out.Set("height", Napi::Number::New(env, (double)si.height));
+	out.Set("bytesPerRow", Napi::Number::New(env, (double)si.bytesPerRow));
+	out.Set("planes", Napi::Number::New(env, (double)si.planes));
+	out.Set("pixelFormat", si.pixelFormat);
+	out.Set("inUse", Napi::Boolean::New(env, si.inUse));
+	return out;
+}
+
 static Napi::Object Init(Napi::Env env, Napi::Object exports)
 {
 	exports.Set("hello", Napi::Function::New(env, Hello));
 	exports.Set("start", Napi::Function::New(env, Start));
 	exports.Set("stop", Napi::Function::New(env, Stop));
 	exports.Set("getStats", Napi::Function::New(env, GetStats));
+	exports.Set("inspectSurface", Napi::Function::New(env, InspectSurface));
 
 	// If the process exits without stop(), end the session and join the thread so the runtime sees a clean exit.
 	env.AddCleanupHook([]()

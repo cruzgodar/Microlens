@@ -1,7 +1,13 @@
-// Electron main. Phase 1.4: run the addon's OpenXR frame loop (pose test scene) until quit; print the head pose.
-import { app } from "electron";
+// Electron main. Runs the addon's OpenXR frame loop until quit, prints the head pose, and once the session reports
+// its eye size, renders the page (--url=..., default test-pages/stereo-colors.html) in a hidden offscreen window.
+import { app, BrowserWindow } from "electron";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { createContentWindow, SessionInfo, SurfaceInfo } from "./content";
 import { log, logFilePath } from "./log";
+
+// Pages are local test content or the user's own dev server; the CSP warning is noise in our logs.
+process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = "true";
 
 interface HelloInfo
 {
@@ -18,7 +24,7 @@ interface HelloInfo
 
 interface XrEvent
 {
-	type: "log" | "state" | "pose" | "exited";
+	type: "log" | "state" | "session" | "pose" | "exited";
 	message: string;
 }
 
@@ -63,7 +69,11 @@ interface Addon
 	start(onEvent: (event: XrEvent) => void): boolean;
 	stop(): void;
 	getStats(): XrStats;
+	inspectSurface(handle: Buffer): SurfaceInfo;
 }
+
+const defaultUrl = pathToFileURL(path.join(__dirname, "..", "test-pages", "stereo-colors.html")).href;
+const contentUrl = process.argv.find((arg) => arg.startsWith("--url="))?.slice("--url=".length) ?? defaultUrl;
 
 const addonPath = path.join(__dirname, "..", "native", "build", "Release", "tidepool_xr.node");
 
@@ -75,6 +85,7 @@ const wivrnManifest = "/Applications/WiVRn.app/Contents/Resources/openxr/1/openx
 const stopTimeoutMs = 5000;
 
 let addon: Addon;
+let contentWindow: BrowserWindow | undefined;
 let xrRunning = false;
 let quitting = false;
 
@@ -114,6 +125,16 @@ function onXrEvent(event: XrEvent): void
 	if (event.type === "log")
 	{
 		log(`[xr] ${event.message}`);
+	}
+
+	else if (event.type === "session")
+	{
+		const session: SessionInfo = JSON.parse(event.message);
+		log(`[xr] session: eye ${session.eyeWidth}x${session.eyeHeight}, ${session.refreshHz.toFixed(2)} Hz`);
+		if (!contentWindow)
+		{
+			contentWindow = createContentWindow(contentUrl, session, (handle) => addon.inspectSurface(handle));
+		}
 	}
 
 	else if (event.type === "pose")
