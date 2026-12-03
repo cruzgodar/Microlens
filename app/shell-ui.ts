@@ -1,5 +1,6 @@
-// The shell window's UI: URL bar, VR buttons, stats line, page preview (forwarding mouse and keyboard) and log.
-import type { PreviewInfo, ShellBridge, ShellInputEvent, ShellState, ShellStats } from "./shell-protocol";
+// The browser window's toolbar, and input over the page area. The page itself is a native layer over #page (see
+// native/src/page_view.mm), so mouse and keyboard events land here and are forwarded to the hidden page.
+import type { ShellBridge, ShellInputEvent, ShellState } from "./shell-protocol";
 
 const shell = (window as unknown as { tidepoolShell: ShellBridge }).tidepoolShell;
 
@@ -10,17 +11,18 @@ function $<T extends HTMLElement>(id: string): T
 
 const urlInput = $<HTMLInputElement>("url");
 const recent = $<HTMLDataListElement>("recent");
-const autoEnter = $<HTMLInputElement>("auto-enter");
-const latency = $<HTMLInputElement>("latency");
-const latencyValue = $<HTMLSpanElement>("latency-value");
+const back = $<HTMLButtonElement>("back");
+const forward = $<HTMLButtonElement>("forward");
 const headset = $<HTMLSpanElement>("headset");
-const pageXr = $<HTMLSpanElement>("page-xr");
-const stats = $<HTMLDivElement>("stats");
-const preview = $<HTMLImageElement>("preview");
-const previewHint = $<HTMLSpanElement>("preview-hint");
-const logView = $<HTMLPreElement>("log");
+const page = $<HTMLDivElement>("page");
+const placeholder = $<HTMLDivElement>("placeholder");
+const placeholderText = $<HTMLSpanElement>("placeholder-text");
+const exitVr = $<HTMLButtonElement>("exit-vr");
 
-// --- navigation and VR ---
+// Input goes to the page only while it's on screen.
+let pageLive = false;
+
+// --- toolbar ---
 
 $<HTMLFormElement>("nav").addEventListener("submit", (event) =>
 {
@@ -29,49 +31,50 @@ $<HTMLFormElement>("nav").addEventListener("submit", (event) =>
 	if (url)
 	{
 		shell.navigate(url);
+		urlInput.blur();
+		page.focus();
 	}
 });
 
+back.addEventListener("click", () => shell.back());
+forward.addEventListener("click", () => shell.forward());
 $<HTMLButtonElement>("reload").addEventListener("click", () => shell.reload());
-$<HTMLButtonElement>("enter-vr").addEventListener("click", () => shell.enterVr());
-$<HTMLButtonElement>("exit-vr").addEventListener("click", () => shell.exitVr());
-autoEnter.addEventListener("change", () => shell.setAutoEnter(autoEnter.checked));
-latency.addEventListener("input", () =>
+exitVr.addEventListener("click", () => shell.exitVr());
+
+urlInput.addEventListener("focus", () => urlInput.select());
+urlInput.addEventListener("keydown", (event) =>
 {
-	latencyValue.textContent = Number(latency.value).toFixed(2);
-	shell.setLatency(Number(latency.value));
+	if (event.key === "Escape")
+	{
+		urlInput.blur();
+		page.focus();
+	}
 });
 
-let urlEdited = false;
-urlInput.addEventListener("input", () =>
+shell.onFocusUrl(() =>
 {
-	urlEdited = true;
-});
-urlInput.addEventListener("blur", () =>
-{
-	urlEdited = false;
+	urlInput.focus();
+	urlInput.select();
 });
 
 shell.onState((state: ShellState) =>
 {
-	if (!urlEdited || document.activeElement !== urlInput)
+	if (document.activeElement !== urlInput)
 	{
 		urlInput.value = state.url;
 	}
 
-	autoEnter.checked = state.autoEnter;
-	if (document.activeElement !== latency)
-	{
-		latency.value = String(state.latency);
-		latencyValue.textContent = state.latency.toFixed(2);
-	}
+	document.title = state.title ? `${state.title} — Tidepool` : "Tidepool";
+	back.disabled = !state.canGoBack;
+	forward.disabled = !state.canGoForward;
 
-	headset.textContent = `headset: ${state.headset}`;
-	headset.className = "badge" + (state.headset === "FOCUSED" ? " on" : state.headset === "VISIBLE" || state.headset === "SYNCHRONIZED" ? " warn" : "");
-	pageXr.textContent = state.pageInXr ? "page: in VR" : "page: not in VR";
-	pageXr.className = "badge" + (state.pageInXr ? " on" : "");
-	$<HTMLButtonElement>("enter-vr").disabled = state.pageInXr;
-	$<HTMLButtonElement>("exit-vr").disabled = !state.pageInXr;
+	headset.textContent = `headset ${state.headset.toLowerCase()}`;
+	headset.className = state.headset === "FOCUSED" ? "on" : state.headset === "VISIBLE" || state.headset === "SYNCHRONIZED" ? "warn" : "";
+
+	pageLive = !state.waiting && !state.pageInXr;
+	placeholder.hidden = pageLive;
+	placeholderText.textContent = state.waiting ? "Waiting for the headset session…" : "In VR";
+	exitVr.hidden = !state.pageInXr;
 
 	recent.replaceChildren(...state.recentUrls.map((url) =>
 	{
@@ -81,51 +84,29 @@ shell.onState((state: ShellState) =>
 	}));
 });
 
-// --- stats ---
-
-shell.onStats((s: ShellStats) =>
+shell.onCursor((cursor) =>
 {
-	const parts = [
-		`${s.fps.toFixed(0)} fps / ${s.refreshHz.toFixed(0)} Hz`,
-		`page ${s.paintsPerSec.toFixed(0)} paints/s`,
-	];
-	if (s.pageEyeWidth > 0)
-	{
-		parts.push(`${s.pageEyeWidth}x${s.pageEyeHeight}/eye`);
-	}
-
-	parts.push(`stale ${s.staleFrames}/s`, `frame age ${s.frameAgeMean.toFixed(1)}`, `held back ${s.heldBack}/s`);
-	if (s.untagged + s.tooOld > 0)
-	{
-		parts.push(`unmatched ${s.untagged + s.tooOld}/s`);
-	}
-
-	parts.push(`controllers ${s.leftController ? "L" : "-"}${s.rightController ? "R" : "-"}`);
-	stats.textContent = parts.join("  ·  ");
+	page.style.cursor = cursor;
 });
 
-// --- preview ---
+// --- page area ---
 
-let previewUrl = "";
-let source: PreviewInfo = { width: 0, height: 0, sourceWidth: 0, sourceHeight: 0 };
-
-shell.onPreview((jpeg: Uint8Array, info: PreviewInfo) =>
+function sendArea(): void
 {
-	const url = URL.createObjectURL(new Blob([jpeg as Uint8Array<ArrayBuffer>], { type: "image/jpeg" }));
-	preview.onload = () =>
-	{
-		if (previewUrl)
-		{
-			URL.revokeObjectURL(previewUrl);
-		}
+	const r = page.getBoundingClientRect();
+	shell.pageArea({ x: r.left, y: r.top, width: r.width, height: r.height, scale: window.devicePixelRatio });
+}
 
-		previewUrl = url;
-	};
-	preview.src = url;
-	source = info;
-	preview.hidden = false;
-	previewHint.hidden = true;
-});
+new ResizeObserver(sendArea).observe(page);
+// Moving to a display with another scale factor.
+matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener("change", function onChange()
+{
+	sendArea();
+	matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener("change", onChange, { once: true });
+}, { once: true });
+
+page.addEventListener("focus", () => shell.pageFocus(true));
+page.addEventListener("blur", () => shell.pageFocus(false));
 
 function modifiers(event: MouseEvent | KeyboardEvent): string[]
 {
@@ -171,60 +152,60 @@ function modifiers(event: MouseEvent | KeyboardEvent): string[]
 	return list;
 }
 
-// Preview pixels to page CSS pixels.
-function pagePoint(event: MouseEvent): { x: number; y: number }
-{
-	const rect = preview.getBoundingClientRect();
-	return {
-		x: Math.round((event.clientX - rect.left) / rect.width * source.sourceWidth),
-		y: Math.round((event.clientY - rect.top) / rect.height * source.sourceHeight),
-	};
-}
-
 const buttons = ["left", "middle", "right"] as const;
 
 function sendMouse(type: ShellInputEvent["type"], event: MouseEvent): void
 {
-	if (source.sourceWidth === 0)
+	if (!pageLive)
 	{
 		return;
 	}
 
-	const { x, y } = pagePoint(event);
-	shell.input({ type, x, y, button: buttons[event.button] ?? "left", clickCount: Math.max(1, event.detail), modifiers: modifiers(event) });
+	const r = page.getBoundingClientRect();
+	shell.input({
+		type,
+		x: event.clientX - r.left,
+		y: event.clientY - r.top,
+		button: buttons[event.button] ?? "left",
+		clickCount: Math.max(1, event.detail),
+		modifiers: modifiers(event),
+	});
 }
 
-preview.addEventListener("mousedown", (event) =>
+// Keep receiving moves and the release while dragging outside the page area.
+page.addEventListener("pointerdown", (event) => page.setPointerCapture(event.pointerId));
+page.addEventListener("mousedown", (event) =>
 {
-	preview.focus();
 	event.preventDefault();
+	page.focus();
 	sendMouse("mouseDown", event);
 });
-preview.addEventListener("mouseup", (event) => sendMouse("mouseUp", event));
-preview.addEventListener("mousemove", (event) => sendMouse("mouseMove", event));
-preview.addEventListener("mouseenter", (event) => sendMouse("mouseEnter", event));
-preview.addEventListener("mouseleave", (event) => sendMouse("mouseLeave", event));
-preview.addEventListener("contextmenu", (event) => event.preventDefault());
-preview.addEventListener("wheel", (event) =>
+page.addEventListener("mouseup", (event) => sendMouse("mouseUp", event));
+page.addEventListener("mousemove", (event) => sendMouse("mouseMove", event));
+page.addEventListener("mouseenter", (event) => sendMouse("mouseEnter", event));
+page.addEventListener("mouseleave", (event) => sendMouse("mouseLeave", event));
+page.addEventListener("contextmenu", (event) => event.preventDefault());
+page.addEventListener("wheel", (event) =>
 {
 	event.preventDefault();
-	if (source.sourceWidth === 0)
+	if (!pageLive)
 	{
 		return;
 	}
 
-	const { x, y } = pagePoint(event);
+	const r = page.getBoundingClientRect();
 	// DOM deltas are positive when scrolling down; Chromium's wheel events the other way.
-	shell.input({ type: "mouseWheel", x, y, deltaX: -event.deltaX, deltaY: -event.deltaY, modifiers: modifiers(event) });
+	shell.input({ type: "mouseWheel", x: event.clientX - r.left, y: event.clientY - r.top, deltaX: -event.deltaX, deltaY: -event.deltaY, modifiers: modifiers(event) });
 }, { passive: false });
 
-// KeyboardEvent.key to Electron accelerator key names.
+// KeyboardEvent.key to Electron accelerator key names; single characters pass through.
 const keyNames: Record<string, string> = {
 	ArrowUp: "Up",
 	ArrowDown: "Down",
 	ArrowLeft: "Left",
 	ArrowRight: "Right",
 	" ": "Space",
+	"+": "Plus",
 	Enter: "Enter",
 	Escape: "Escape",
 	Backspace: "Backspace",
@@ -234,6 +215,12 @@ const keyNames: Record<string, string> = {
 	End: "End",
 	PageUp: "PageUp",
 	PageDown: "PageDown",
+	Insert: "Insert",
+	Shift: "Shift",
+	Control: "Control",
+	Alt: "Alt",
+	Meta: "Meta",
+	CapsLock: "Capslock",
 };
 
 function keyName(key: string): string | null
@@ -251,16 +238,20 @@ function keyName(key: string): string | null
 	return null;
 }
 
-preview.addEventListener("keydown", (event) =>
+page.addEventListener("keydown", (event) =>
 {
-	const name = keyName(event.key);
-	if (!name)
+	if (!pageLive)
 	{
 		return;
 	}
 
 	event.preventDefault();
-	shell.input({ type: "keyDown", keyCode: name, modifiers: modifiers(event) });
+	const name = keyName(event.key);
+	if (name)
+	{
+		shell.input({ type: "keyDown", keyCode: name, modifiers: modifiers(event) });
+	}
+
 	if (event.key.length === 1 && !event.ctrlKey && !event.metaKey)
 	{
 		shell.input({ type: "char", keyCode: event.key, modifiers: modifiers(event) });
@@ -271,38 +262,13 @@ preview.addEventListener("keydown", (event) =>
 		shell.input({ type: "char", keyCode: "\r", modifiers: modifiers(event) });
 	}
 });
-preview.addEventListener("keyup", (event) =>
+
+page.addEventListener("keyup", (event) =>
 {
 	const name = keyName(event.key);
-	if (name)
+	if (pageLive && name)
 	{
 		event.preventDefault();
 		shell.input({ type: "keyUp", keyCode: name, modifiers: modifiers(event) });
-	}
-});
-
-// --- log ---
-
-const maxLogLines = 2000;
-let logLines: string[] = [];
-
-shell.onLog((lines: string[]) =>
-{
-	const atBottom = logView.scrollTop + logView.clientHeight >= logView.scrollHeight - 4;
-	logLines = logLines.concat(lines);
-	if (logLines.length > maxLogLines)
-	{
-		logLines = logLines.slice(logLines.length - maxLogLines);
-		logView.textContent = logLines.join("\n") + "\n";
-	}
-
-	else
-	{
-		logView.append(lines.join("\n") + "\n");
-	}
-
-	if (atBottom)
-	{
-		logView.scrollTop = logView.scrollHeight;
 	}
 });

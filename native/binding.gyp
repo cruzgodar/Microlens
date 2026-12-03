@@ -10,7 +10,8 @@
 				"src/xr_session.mm",
 				"src/input.mm",
 				"src/test_scene.mm",
-				"src/surface_blit.mm"
+				"src/surface_blit.mm",
+				"src/page_view.mm"
 			],
 			"include_dirs": [
 				"<!(node -p \"require('node-addon-api').include_dir\")",
@@ -24,9 +25,11 @@
 			],
 			"libraries": [
 				"<(openxr_dir)/lib/libopenxr_loader.dylib",
+				"-framework AppKit",
 				"-framework Foundation",
 				"-framework IOSurface",
-				"-framework Metal"
+				"-framework Metal",
+				"-framework QuartzCore"
 			],
 			"xcode_settings": {
 				"CLANG_ENABLE_OBJC_ARC": "YES",

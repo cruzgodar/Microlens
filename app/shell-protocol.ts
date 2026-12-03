@@ -1,59 +1,48 @@
-// Messages between Electron main and the shell window (URL bar, VR buttons, stats, preview, log).
+// Messages between Electron main and the browser window's toolbar and page area.
 
 export const ShellChannels = {
 	// shell -> main
 	ready: "shell:ready",
 	navigate: "shell:navigate",       // string URL
 	reload: "shell:reload",
-	enterVr: "shell:enter-vr",
+	back: "shell:back",
+	forward: "shell:forward",
 	exitVr: "shell:exit-vr",
-	latency: "shell:latency",         // number of display periods
-	autoEnter: "shell:auto-enter",    // boolean
+	pageArea: "shell:page-area",      // PageArea
+	pageFocus: "shell:page-focus",    // boolean: the page area (not the URL bar) has keyboard focus
 	input: "shell:input",             // ShellInputEvent
 	// main -> shell
-	log: "shell:log",                 // string[] lines
-	stats: "shell:stats",             // ShellStats
 	state: "shell:state",             // ShellState
-	preview: "shell:preview",         // Uint8Array JPEG, PreviewInfo
+	cursor: "shell:cursor",           // CSS cursor name
+	focusUrl: "shell:focus-url",
 } as const;
 
 export interface ShellState
 {
 	url: string;
+	title: string;
+	loading: boolean;
+	canGoBack: boolean;
+	canGoForward: boolean;
 	pageInXr: boolean;
-	autoEnter: boolean;
-	latency: number;
+	// No page yet: it loads once the headset session reports its eye size.
+	waiting: boolean;
 	headset: string;      // OpenXR session state, or why there is none
 	recentUrls: string[];
 }
 
-export interface ShellStats
+// The page area in the shell window, in points (CSS px of the shell) from its top-left corner.
+export interface PageArea
 {
-	fps: number;
-	refreshHz: number;
-	paintsPerSec: number;
-	staleFrames: number;
-	heldBack: number;
-	untagged: number;
-	tooOld: number;
-	frameAgeMean: number;
-	surfaceAgeMs: number;
-	pageEyeWidth: number;
-	pageEyeHeight: number;
-	leftController: boolean;
-	rightController: boolean;
-}
-
-export interface PreviewInfo
-{
+	x: number;
+	y: number;
 	width: number;
 	height: number;
-	// The page's size in CSS pixels (= device pixels): input coordinates are in this space.
-	sourceWidth: number;
-	sourceHeight: number;
+	scale: number;        // the shell's devicePixelRatio (2 on Retina)
 }
 
-// A subset of Electron's InputEvent shapes, forwarded to webContents.sendInputEvent.
+// A subset of Electron's InputEvent shapes, forwarded to webContents.sendInputEvent. Positions and deltas are in
+// page area points; main scales them to the page's pixels.
 export interface ShellInputEvent
 {
 	type: "mouseDown" | "mouseUp" | "mouseMove" | "mouseEnter" | "mouseLeave" | "mouseWheel" | "keyDown" | "keyUp" | "char";
@@ -72,13 +61,13 @@ export interface ShellBridge
 {
 	navigate(url: string): void;
 	reload(): void;
-	enterVr(): void;
+	back(): void;
+	forward(): void;
 	exitVr(): void;
-	setLatency(periods: number): void;
-	setAutoEnter(enabled: boolean): void;
+	pageArea(area: PageArea): void;
+	pageFocus(focused: boolean): void;
 	input(event: ShellInputEvent): void;
-	onLog(handler: (lines: string[]) => void): void;
-	onStats(handler: (stats: ShellStats) => void): void;
 	onState(handler: (state: ShellState) => void): void;
-	onPreview(handler: (jpeg: Uint8Array, info: PreviewInfo) => void): void;
+	onCursor(handler: (cursor: string) => void): void;
+	onFocusUrl(handler: () => void): void;
 }

@@ -5,6 +5,7 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
+#include "page_view.h"
 #include "surface_blit.h"
 #include "xr_session.h"
 #include "xr_util.h"
@@ -155,29 +156,6 @@ static Napi::Value SetPageXrActive(const Napi::CallbackInfo& info)
 	return info.Env().Undefined();
 }
 
-// previewSurface(maxWidth, lastPush): { width, height, sourceWidth, sourceHeight, push, pixels: Buffer (BGRA) }, or
-// null if nothing new was painted since lastPush.
-static Napi::Value PreviewSurface(const Napi::CallbackInfo& info)
-{
-	Napi::Env env = info.Env();
-	size_t maxWidth = info.Length() > 0 && info[0].IsNumber() ? (size_t)info[0].As<Napi::Number>().Int64Value() : 960;
-	uint64_t lastPush = info.Length() > 1 && info[1].IsNumber() ? (uint64_t)info[1].As<Napi::Number>().Int64Value() : 0;
-	SurfacePreview p;
-	if (!surfacePreview(maxWidth, lastPush, p))
-	{
-		return env.Null();
-	}
-
-	Napi::Object out = Napi::Object::New(env);
-	out.Set("width", Napi::Number::New(env, (double)p.width));
-	out.Set("height", Napi::Number::New(env, (double)p.height));
-	out.Set("sourceWidth", Napi::Number::New(env, (double)p.sourceWidth));
-	out.Set("sourceHeight", Napi::Number::New(env, (double)p.sourceHeight));
-	out.Set("push", Napi::Number::New(env, (double)p.push));
-	out.Set("pixels", Napi::Buffer<uint8_t>::Copy(env, p.pixels.data(), p.pixels.size()));
-	return out;
-}
-
 // applyHaptic(hand: 0 | 1, amplitude: 0..1, durationMs)
 static Napi::Value ApplyHaptic(const Napi::CallbackInfo& info)
 {
@@ -314,6 +292,56 @@ static Napi::Value ProbeSurface(const Napi::CallbackInfo& info)
 	return out;
 }
 
+// pageViewAttach(window.getNativeWindowHandle()): shows the page in that window (see page_view.h). Throws on failure.
+static Napi::Value PageViewAttach(const Napi::CallbackInfo& info)
+{
+	Napi::Env env = info.Env();
+	if (info.Length() < 1 || !info[0].IsBuffer() || info[0].As<Napi::Buffer<uint8_t>>().Length() != sizeof(void*))
+	{
+		Napi::TypeError::New(env, "pageViewAttach(handle) needs getNativeWindowHandle()").ThrowAsJavaScriptException();
+		return env.Undefined();
+	}
+
+	std::string error = pageview::attach(*reinterpret_cast<void**>(info[0].As<Napi::Buffer<uint8_t>>().Data()));
+	if (!error.empty())
+	{
+		Napi::Error::New(env, "pageViewAttach: " + error).ThrowAsJavaScriptException();
+	}
+
+	return env.Undefined();
+}
+
+// pageViewSetFrame(x, y, width, height): the page area in points from the window content's top-left corner.
+static Napi::Value PageViewSetFrame(const Napi::CallbackInfo& info)
+{
+	auto n = [&](size_t i) { return info.Length() > i && info[i].IsNumber() ? info[i].As<Napi::Number>().DoubleValue() : 0.0; };
+	pageview::setFrame(n(0), n(1), n(2), n(3));
+	return info.Env().Undefined();
+}
+
+// pageViewShow(textureInfo.handle.ioSurface)
+static Napi::Value PageViewShow(const Napi::CallbackInfo& info)
+{
+	IOSurfaceRef surface = surfaceArg(info, "pageViewShow(handle)");
+	if (surface)
+	{
+		pageview::show(surface);
+	}
+
+	return info.Env().Undefined();
+}
+
+static Napi::Value PageViewSetHidden(const Napi::CallbackInfo& info)
+{
+	pageview::setHidden(info.Length() > 0 && info[0].ToBoolean().Value());
+	return info.Env().Undefined();
+}
+
+static Napi::Value PageViewScale(const Napi::CallbackInfo& info)
+{
+	return Napi::Number::New(info.Env(), pageview::scale());
+}
+
 static Napi::Object Init(Napi::Env env, Napi::Object exports)
 {
 	exports.Set("hello", Napi::Function::New(env, Hello));
@@ -324,7 +352,11 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("setDebugFakeViews", Napi::Function::New(env, SetDebugFakeViews));
 	exports.Set("setMaxFramesInFlight", Napi::Function::New(env, SetMaxFramesInFlight));
 	exports.Set("setPageXrActive", Napi::Function::New(env, SetPageXrActive));
-	exports.Set("previewSurface", Napi::Function::New(env, PreviewSurface));
+	exports.Set("pageViewAttach", Napi::Function::New(env, PageViewAttach));
+	exports.Set("pageViewSetFrame", Napi::Function::New(env, PageViewSetFrame));
+	exports.Set("pageViewShow", Napi::Function::New(env, PageViewShow));
+	exports.Set("pageViewSetHidden", Napi::Function::New(env, PageViewSetHidden));
+	exports.Set("pageViewScale", Napi::Function::New(env, PageViewScale));
 	exports.Set("applyHaptic", Napi::Function::New(env, ApplyHaptic));
 	exports.Set("inspectSurface", Napi::Function::New(env, InspectSurface));
 	exports.Set("submitSurface", Napi::Function::New(env, SubmitSurface));

@@ -27,9 +27,14 @@
 	</style>
 </head>
 <body>
-	<!-- Shell input check: logs clicks, typing and scrolling forwarded from the shell's preview. -->
+	<!-- Browser window input check: logs clicks, typing, dropdown changes and scrolling forwarded to the page. -->
 	<button id="button">Click me</button>
 	<input id="text" placeholder="type here">
+	<select id="choice" style="font-size: 28px; margin: 0 40px">
+		<option>first</option>
+		<option>second</option>
+		<option>third</option>
+	</select>
 	<p id="out" style="margin: 40px">no input yet</p>
 	<script>
 		const out = document.getElementById("out");
@@ -40,6 +45,7 @@
 		}
 
 		document.getElementById("button").addEventListener("click", (e) => report(`click at ${e.clientX},${e.clientY}`));
+		document.getElementById("choice").addEventListener("change", (e) => report(`choice ${e.target.value}`));
 		document.getElementById("text").addEventListener("input", (e) => report(`text "${e.target.value}"`));
 		window.addEventListener("keydown", (e) => report(`keydown ${e.key}`));
 		let lastScroll = 0;

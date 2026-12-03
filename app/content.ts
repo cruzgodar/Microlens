@@ -26,12 +26,40 @@ export interface SurfaceSink
 	verifySurfaceCopy(handle: Buffer): string;
 	probeSurface(handle: Buffer, points: [number, number][]): [number, number, number][];
 	applyHaptic(hand: number, amplitude: number, durationMs: number): void;
+	// Shows a paint in the browser window's page area.
+	pageViewShow(handle: Buffer): void;
 }
 
-// Outside VR the page is laid out at an ordinary browser size, so its own UI is usable from the shell's preview.
-// While in VR the window takes the page's render size (2 x eye width by eye height; see applyRenderSize).
-export const browseWidth = 1280;
-export const browseHeight = 800;
+// Outside VR the hidden window matches the browser window's page area in device pixels, with the page zoomed by the
+// display's scale factor so it lays out at the same CSS size and renders sharp on Retina. While in VR the window
+// takes the page's render size (2 x eye width by eye height; see applyRenderSize in xr-page.ts).
+export interface BrowseSize
+{
+	width: number;  // device pixels
+	height: number;
+	scale: number;  // device pixels per point, also the page's zoom factor
+}
+
+// <select> popups are separate widgets in offscreen rendering, painted apart from the page with no position given.
+// The customizable select draws its picker inside the page instead.
+const selectCss = "select, select::picker(select) { appearance: base-select !important; }";
+
+// Electron's cursor types to CSS cursors, where they differ.
+const cursorNames: Record<string, string> = {
+	pointer: "default",
+	hand: "pointer",
+	nodrop: "no-drop",
+	custom: "default",
+	"m-panning": "all-scroll",
+	"e-panning": "e-resize",
+	"n-panning": "n-resize",
+	"ne-panning": "ne-resize",
+	"nw-panning": "nw-resize",
+	"s-panning": "s-resize",
+	"se-panning": "se-resize",
+	"sw-panning": "sw-resize",
+	"w-panning": "w-resize",
+};
 
 interface PaintWindow
 {
@@ -107,8 +135,12 @@ export interface ContentOptions
 	sink: SurfaceSink;
 	autoEnter: boolean;
 	renderScale: number;
+	browse: BrowseSize;
 	// The page's WebXR session started (true) or ended (false), including by navigating away.
 	onXrState(active: boolean): void;
+	// URL, title, loading state or history changed.
+	onNavigationState(): void;
+	onCursor(cursor: string): void;
 }
 
 export interface ContentWindow
@@ -120,18 +152,28 @@ export interface ContentWindow
 	setRefreshRate(hz: number): void;
 	navigate(url: string): void;
 	reload(): void;
+	back(): void;
+	forward(): void;
+	// The browser window's page area changed size or moved to a display with another scale factor.
+	setBrowseSize(size: BrowseSize): void;
 	// Clicks the page's Enter VR control (a few attempts while the page finishes loading).
 	enterVr(): void;
 	exitVr(): void;
 	setAutoEnter(enabled: boolean): void;
 	sendInput(event: ShellInputEvent): void;
 	url(): string;
+	title(): string;
+	loading(): boolean;
+	canGoBack(): boolean;
+	canGoForward(): boolean;
 }
 
-export function createContentWindow({ url, session, sink, autoEnter, renderScale, onXrState }: ContentOptions): ContentWindow
+export function createContentWindow(options: ContentOptions): ContentWindow
 {
-	const width = browseWidth;
-	const height = browseHeight;
+	const { url, session, sink, renderScale, onXrState, onNavigationState, onCursor } = options;
+	let { autoEnter, browse } = options;
+	const width = browse.width;
+	const height = browse.height;
 	const frameRate = Math.round(session.refreshHz);
 
 	const win = new BrowserWindow({
@@ -148,6 +190,7 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 			backgroundThrottling: false,
 			contextIsolation: true,
 			preload: path.join(__dirname, "preload-xr.js"),
+			zoomFactor: browse.scale,
 		},
 	});
 
@@ -185,7 +228,7 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 	ipcMain.on(Channels.resize, (_event, message: ResizeMessage) =>
 	{
 		logFirstMessage(Channels.resize);
-		resize(message.width > 0 ? message.width : browseWidth, message.height > 0 ? message.height : browseHeight,
+		resize(message.width > 0 ? message.width : browse.width, message.height > 0 ? message.height : browse.height,
 			message.width > 0 ? "the page's render size" : "browsing");
 	});
 
@@ -195,7 +238,7 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 		sink.applyHaptic(message.hand === "left" ? 0 : 1, message.intensity, message.durationMs);
 	});
 
-	log(`content window requested ${width}x${height} (browsing size; ${session.eyeWidth * 2}x${session.eyeHeight} in VR), got content size ${win.getContentSize().join("x")}`);
+	log(`content window requested ${width}x${height} at zoom ${browse.scale} (browsing size; ${session.eyeWidth * 2}x${session.eyeHeight} in VR), got content size ${win.getContentSize().join("x")}`);
 
 	// Paints at the requested size confirm a resize; Electron could cap very large windows.
 	let expectedSize = `${width}x${height}`;
@@ -219,6 +262,7 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 	log(`content frame rate set to ${frameRate}, reads back ${win.webContents.getFrameRate()}`);
 
 	let firstPaint = true;
+	let popupLogged = false;
 	let verifyNextFrame = false;
 	let lastSize = "";
 	let stats: PaintWindow = { start: Date.now(), paints: 0, frameGaps: 0, lastFrameCount: -1, dirtyFull: 0 };
@@ -308,10 +352,20 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 				log(`XR output probe: left eye center rgb(${left.join(",")}), right eye center rgb(${right.join(",")})`);
 			}
 
-			// The addon retains the IOSurface, so the texture can be released right after.
+			// The addon retains the IOSurface (and copies it for the page area), so the texture can be released right after.
 			if (info.widgetType === "frame" && info.handle.ioSurface)
 			{
 				sink.submitSurface(info.handle.ioSurface, frameCount ?? 0);
+				if (!xrStarted)
+				{
+					sink.pageViewShow(info.handle.ioSurface);
+				}
+			}
+
+			else if (info.widgetType === "popup" && !popupLogged)
+			{
+				popupLogged = true;
+				log(`popup paint ${size}, dirty ${JSON.stringify(dirty)} (not shown; only the page is)`);
 			}
 
 			stats.paints++;
@@ -357,7 +411,37 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 			onXrState(false);
 		}
 
-		resize(browseWidth, browseHeight, "browsing");
+		resize(browse.width, browse.height, "browsing");
+	});
+
+	win.webContents.on("dom-ready", () =>
+	{
+		win.webContents.insertCSS(selectCss, { cssOrigin: "user" })
+			.catch((error: unknown) => log(`inserting the select style failed: ${String(error)}`));
+	});
+
+	// Zoom is kept per origin; a new origin starts at the default.
+	win.webContents.on("did-navigate", () =>
+	{
+		win.webContents.setZoomFactor(browse.scale);
+		onNavigationState();
+	});
+	win.webContents.on("did-navigate-in-page", () => onNavigationState());
+	win.webContents.on("page-title-updated", () => onNavigationState());
+	win.webContents.on("did-start-loading", () => onNavigationState());
+	win.webContents.on("did-stop-loading", () => onNavigationState());
+
+	win.webContents.on("cursor-changed", (_event, type) =>
+	{
+		onCursor(cursorNames[type] ?? type);
+	});
+
+	// Links that would open a new window load here instead.
+	win.webContents.setWindowOpenHandler(({ url: target }) =>
+	{
+		log(`opening ${target} here instead of a new window`);
+		win.loadURL(target).catch((error: unknown) => log(`loading ${target} failed: ${String(error)}`));
+		return { action: "deny" };
 	});
 
 	win.webContents.on("did-finish-load", () =>
@@ -372,7 +456,8 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 			.then(([w, h, dpr]: [number, number, number]) =>
 			{
 				const [cw, ch] = win.getContentSize();
-				log(`page viewport ${w}x${h} CSS px, devicePixelRatio ${dpr}${dpr === 1 && w === cw && h === ch ? " (CSS px = device px)" : " (MISMATCH with the window)"}`);
+				const matches = Math.abs(w * dpr - cw) <= dpr && Math.abs(h * dpr - ch) <= dpr;
+				log(`page viewport ${w}x${h} CSS px, devicePixelRatio ${dpr}${matches ? "" : ` (MISMATCH with the ${cw}x${ch} window)`}`);
 			})
 			.catch((error: unknown) => log(`page viewport query failed: ${String(error)}`));
 	});
@@ -446,6 +531,28 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 			log(`reloading ${win.webContents.getURL()}`);
 			win.webContents.reload();
 		},
+		back()
+		{
+			win.webContents.navigationHistory.goBack();
+		},
+		forward()
+		{
+			win.webContents.navigationHistory.goForward();
+		},
+		setBrowseSize(size: BrowseSize)
+		{
+			if (size.scale !== browse.scale)
+			{
+				win.webContents.setZoomFactor(size.scale);
+				log(`page zoom set to ${size.scale}`);
+			}
+
+			browse = size;
+			if (!xrStarted)
+			{
+				resize(size.width, size.height, "browsing");
+			}
+		},
 		enterVr()
 		{
 			enterGeneration++;
@@ -467,8 +574,36 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 				win.webContents.focus();
 			}
 
-			win.webContents.sendInputEvent(event as Electron.MouseInputEvent | Electron.MouseWheelInputEvent | Electron.KeyboardInputEvent);
+			// Points to the hidden window's pixels.
+			const s = browse.scale;
+			if (event.x !== undefined && event.y !== undefined)
+			{
+				event.x = Math.round(event.x * s);
+				event.y = Math.round(event.y * s);
+			}
+
+			if (event.type === "mouseWheel")
+			{
+				const wheel: Electron.MouseWheelInputEvent = {
+					type: "mouseWheel",
+					x: event.x ?? 0,
+					y: event.y ?? 0,
+					deltaX: (event.deltaX ?? 0) * s,
+					deltaY: (event.deltaY ?? 0) * s,
+					hasPreciseScrollingDeltas: true,
+					canScroll: true,
+					modifiers: event.modifiers as Electron.MouseWheelInputEvent["modifiers"],
+				};
+				win.webContents.sendInputEvent(wheel);
+				return;
+			}
+
+			win.webContents.sendInputEvent(event as Electron.MouseInputEvent | Electron.KeyboardInputEvent);
 		},
 		url: () => win.webContents.getURL() || currentUrl,
+		title: () => win.webContents.getTitle(),
+		loading: () => win.webContents.isLoading(),
+		canGoBack: () => win.webContents.navigationHistory.canGoBack(),
+		canGoForward: () => win.webContents.navigationHistory.canGoForward(),
 	};
 }
