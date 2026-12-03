@@ -39,3 +39,16 @@
 `select` toggles the cube's size and sends an 80 ms haptic pulse. Thumbsticks push the cube, and A/X resets it.
 
 Protocol version is now 2.
+
+## Checkpoint 4.1 result (2026-12-02)
+
+Passed: both controllers track and every button maps correctly.
+
+Found during the mandelbulb test (log `run-20261202-192907.txt`): zooming in close causes huge lag spikes. During a spike:
+
+- OpenXR stays at 90 fps.
+- The page still runs about 90 XR frames a second, but paints fall to 12–40 a second.
+- The page's frame callbacks go from under 1 ms to about 11 ms, which looks like WebGL calls blocking on a full GPU queue.
+- Frame age climbs past the 16-frame pose ring (over 180 ms), so the stale frames go out with the current pose.
+
+The raymarcher gets heavier near the surface. With no backpressure, poses keep queueing faster than the GPU can draw them, so latency builds up instead of the frame rate dropping. Candidate fix: limit how many frames can be in flight (do not send a new pose while the page is more than about 2 frames behind its last painted tag, with a timeout for pages that are not rendering or not tagged). That way a GPU-bound page renders fewer frames, each with a fresh pose, and WiVRn reprojection fills the gaps. Lower render resolution (Phase 6.1) cuts the GPU cost itself.
