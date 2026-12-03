@@ -229,6 +229,8 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		awaitingBrowsePaint = !xrStarted;
 		probeAt = xrStarted ? Date.now() + 1500 : 0;
 		log(`page WebXR session ${message.state} (${message.detail})`);
+		// In case input before Enter VR left the page at 60 fps (see scheduleFrameRateRestore).
+		scheduleFrameRateRestore();
 		onXrState(xrStarted);
 	});
 
@@ -268,9 +270,9 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 	win.webContents.setFrameRate(frameRate);
 	log(`content frame rate set to ${frameRate}, reads back ${win.webContents.getFrameRate()}`);
 
-	// A wheel scroll leaves the offscreen page painting at 60 fps until the frame rate is set again (Electron 45;
-	// getFrameRate still reads back the old value). Setting it to another value and back restores it once the
-	// wheel events stop. During the scroll itself it stays near 60.
+	// Any input event (mouse moves and clicks as well as the wheel) leaves the offscreen page painting at 60 fps until
+	// the frame rate is set again (Electron 45; getFrameRate still reads back the old value). Setting it to another
+	// value and back restores it once the input stops. During the input itself it stays near 60.
 	let restoreTimer: NodeJS.Timeout | undefined;
 
 	function scheduleFrameRateRestore(): void
@@ -618,6 +620,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 			}
 
 			stats.inputs++;
+			scheduleFrameRateRestore();
 			// Points to the hidden window's pixels.
 			const s = browse.scale;
 			if (event.x !== undefined && event.y !== undefined)
@@ -640,7 +643,6 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 					modifiers: event.modifiers as Electron.MouseWheelInputEvent["modifiers"],
 				};
 				win.webContents.sendInputEvent(wheel);
-				scheduleFrameRateRestore();
 				return;
 			}
 

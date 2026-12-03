@@ -88,3 +88,13 @@ Passing it on the command line still works for VR-only sessions.
   stays 120 Hz; untested while worn. Rate change events are logged.
 - New log warning after 3 s of the page painting below 90% of the display rate.
 - The first three runs of the session (11:25) never entered VR.
+
+## Round 2 (2026-12-03): "neither removed the jitter; worst far from the fractal, where frames should be free"
+
+- Still exactly 60 paints/s at `--resolution-scale=0.7`, so not the GPU. `--refresh-rate=90` did switch the headset
+  (90 → 72 → 120 Hz events) but it went back to 120 on its own.
+- Cause: **any forwarded input event** (mouse move or click before Enter VR), not just the wheel, leaves the
+  offscreen page painting at 60 fps until the frame rate is set again. My bench runs never sent input, so they
+  painted 120. Reproduced by sending 30 mouse events before auto Enter VR: 60 paints/s, 60 stale frames/s.
+- Fix: the existing setFrameRate(n - 1), setFrameRate(n) reset now runs 100 ms after any input event and when the
+  page's XR session starts or ends. Same repro: 120 paints/s, 0 stale.
