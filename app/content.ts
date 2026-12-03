@@ -3,7 +3,7 @@
 import { BrowserWindow, ipcMain, MessageChannelMain, MessagePortMain, OffscreenSharedTexture } from "electron";
 import path from "node:path";
 import { log } from "./log";
-import { Channels, HapticMessage, PortMessage, PROTOCOL_VERSION, SessionInfo, SessionInfoReply, XrStateMessage } from "./protocol";
+import { Channels, HapticMessage, PortMessage, PROTOCOL_VERSION, ResizeMessage, SessionInfo, SessionInfoReply, XrStateMessage } from "./protocol";
 
 export type { SessionInfo } from "./protocol";
 
@@ -103,6 +103,7 @@ export interface ContentOptions
 	session: SessionInfo;
 	sink: SurfaceSink;
 	autoEnter: boolean;
+	renderScale: number;
 }
 
 export interface ContentWindow
@@ -114,7 +115,7 @@ export interface ContentWindow
 	setRefreshRate(hz: number): void;
 }
 
-export function createContentWindow({ url, session, sink, autoEnter }: ContentOptions): ContentWindow
+export function createContentWindow({ url, session, sink, autoEnter, renderScale }: ContentOptions): ContentWindow
 {
 	let width = session.eyeWidth * 2;
 	let height = session.eyeHeight;
@@ -155,7 +156,7 @@ export function createContentWindow({ url, session, sink, autoEnter }: ContentOp
 	ipcMain.on(Channels.sessionInfo, (event) =>
 	{
 		logFirstMessage(Channels.sessionInfo);
-		const reply: SessionInfoReply = { version: PROTOCOL_VERSION, session };
+		const reply: SessionInfoReply = { version: PROTOCOL_VERSION, session, renderScale };
 		event.returnValue = reply;
 	});
 
@@ -165,6 +166,13 @@ export function createContentWindow({ url, session, sink, autoEnter }: ContentOp
 		xrStarted = message.state === "started";
 		probeAt = xrStarted ? Date.now() + 1500 : 0;
 		log(`page WebXR session ${message.state} (${message.detail})`);
+	});
+
+	ipcMain.on(Channels.resize, (_event, message: ResizeMessage) =>
+	{
+		logFirstMessage(Channels.resize);
+		win.setContentSize(message.width, message.height);
+		log(`content window resized to ${message.width}x${message.height} for the page's render size, got ${win.getContentSize().join("x")}`);
 	});
 
 	ipcMain.on(Channels.haptic, (_event, message: HapticMessage) =>

@@ -81,3 +81,20 @@ The periphery is therefore downsampled about 2x and compressed on top of WILSON'
 - Addon: logs short runs (up to 10 frames) of all-black page surfaces (5x5 samples per eye) between normal frames.
 - Page: counts XR frames with no GL calls and frames that cleared but drew nothing.
 - Fix: a frame with no GL calls is no longer stamped. With `preserveDrawingBuffer: false`, the stamp alone presented a cleared (black) canvas; unstamped, the previous frame stays on screen.
+
+## 120 Hz (2026-12-02)
+
+The user's WiVRn settings are now 120 Hz, bitrate raised, foveation at its 30% minimum. Run `run-20261202-195033.txt` and the WiVRn server log show:
+
+- **OpenXR:** 120.0 fps, 8.333 ms period; Chromium frame rate 120. Recommended size rose to 3096x3243 per eye.
+- **Stream:** each eye encoded at 2176x2304 (Quest 3 panel is 2064x2208), HEVC 10-bit, about 99 Mbit/s per eye. That's effectively full panel resolution, so the stream is at max scale for these settings.
+- **WiVRn encoder:** only about 72 fps all session, even while the page painted 120/s (encode p50 6 ms, p95 14 ms per eye; some 10 s windows show p50 12 ms, as if the two eyes were encoded one after the other). This is WiVRn's limit at 120 Hz with this stream size, not ours.
+- **Page:** light views reached 120 paints/s. Zoomed into the mandelbulb it was GPU-bound at about 31 fps at 6192x3243, with frame age 12 periods: 3 in flight, each about 4 periods.
+
+Changes:
+
+- **Resolution scale.**
+  - The page's `framebufferScaleFactor` is honored, including mid-session: `XRWebGLLayer` is wrapped to resize IWER's shared swapchain description before each new layer copies it, so WILSON's "VR Quality" slider works.
+  - `--resolution-scale=N` multiplies it (clamped to 0.1..1). The window follows over a `tidepool:resize` IPC message.
+  - The addon copies each half at its real size and submits that as the projection view's `imageRect`, so the compositor scales it up with no extra resample.
+- **Backpressure.** Tags are also read when a paint arrives (`surfacePush`), so a frame painted since the last acquire counts already. The default cap is now 2 (one rendering, one queued), which cuts GPU-bound latency from 3 frames to 2.

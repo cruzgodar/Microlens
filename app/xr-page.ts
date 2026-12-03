@@ -12,8 +12,9 @@ import { bridgeKey, FrameMessage, Hand, HAND_BUTTONS, MainWorldBridge } from "./
 
 const bridge = (window as unknown as Record<string, MainWorldBridge>)[bridgeKey];
 const { eyeWidth, eyeHeight, refreshHz } = bridge.session;
-const width = eyeWidth * 2;
-const height = eyeHeight;
+// The current render size: both eyes side by side, scaled from the recommended size (see applyRenderSize).
+let width = eyeWidth * 2;
+let height = eyeHeight;
 
 function log(message: string): void
 {
@@ -144,12 +145,50 @@ function baseLayer(): HostLayer | null
 	return (device.activeSession?.renderState.baseLayer as unknown as HostLayer | undefined) ?? null;
 }
 
+// --- resolution scale ---
+
+// IWER creates the session's swapchain once (from the first layer) and copies its size into each new layer, so the
+// size of later layers (WILSON's "VR Quality" slider builds a new layer) is set by resizing this object first.
+let swapchain: XRHostSwapchain | null = null;
+
+function applyRenderSize(pageScale: number): void
+{
+	const requested = pageScale > 0 ? pageScale : 1;
+	const scale = Math.min(1, Math.max(0.1, requested * bridge.renderScale));
+	const eye = Math.round(eyeWidth * scale);
+	const newWidth = eye * 2;
+	const newHeight = Math.round(eyeHeight * scale);
+	if (swapchain)
+	{
+		swapchain.width = newWidth;
+		swapchain.height = newHeight;
+	}
+
+	if (newWidth === width && newHeight === height)
+	{
+		return;
+	}
+
+	width = newWidth;
+	height = newHeight;
+	log(`render size ${eye}x${height} per eye: ${Math.round(scale * 100)}% of ${eyeWidth}x${eyeHeight} (page scale ${requested}, Tidepool scale ${bridge.renderScale})`);
+	if (canvasRestore)
+	{
+		canvasRestore.canvas.width = width;
+		canvasRestore.canvas.height = height;
+	}
+
+	bridge.resize(width, height);
+}
+
 const backend: XRHostBackend = {
 	beginSwapchain(options: XRHostSwapchainOptions): XRHostSwapchain
 	{
+		applyRenderSize(options.scale);
 		log(`beginSwapchain: arraySize ${options.arraySize}, scale ${options.scale}, format 0x${options.format.toString(16)} -> ${width}x${height} side by side, ${refreshHz.toFixed(1)} Hz`);
 		// No rate list: the headset's rate can change after this (see FrameMessage.hz), and only it picks the rate.
-		return { width, height, arraySize: 1, rate: refreshHz, rates: [], hasStage: false };
+		swapchain = { width, height, arraySize: 1, rate: refreshHz, rates: [], hasStage: false };
+		return swapchain;
 	},
 
 	endSession(): void
@@ -192,6 +231,23 @@ const device = new XRDevice(
 	{ host: backend, stereoEnabled: true },
 );
 device.installRuntime({ forceInstall: true });
+
+// A new layer's framebufferScaleFactor resizes the shared swapchain before IWER's constructor copies its size.
+type LayerConstructor = new (session: XRSession, context: WebGLRenderingContext | WebGL2RenderingContext, init?: XRWebGLLayerInit) => object;
+const layerGlobal = window as unknown as { XRWebGLLayer: LayerConstructor };
+const IwerLayer = layerGlobal.XRWebGLLayer;
+layerGlobal.XRWebGLLayer = class extends IwerLayer
+{
+	constructor(session: XRSession, context: WebGLRenderingContext | WebGL2RenderingContext, init?: XRWebGLLayerInit)
+	{
+		if (swapchain)
+		{
+			applyRenderSize(init?.framebufferScaleFactor ?? 1);
+		}
+
+		super(session, context, init);
+	}
+};
 
 // --- controllers: the addon's OpenXR action state, written into IWER's host input before each frame ---
 
@@ -271,7 +327,7 @@ function watchInput(session: XRSession): void
 }
 
 // Every layer renders into its canvas's default framebuffer (patched on the prototype so the first frame does too).
-Object.defineProperty((window as unknown as { XRWebGLLayer: { prototype: object } }).XRWebGLLayer.prototype, "framebuffer", {
+Object.defineProperty(IwerLayer.prototype, "framebuffer", {
 	get: () => null,
 	configurable: true,
 });
@@ -297,7 +353,15 @@ function onSessionEnded(detail: string): void
 	sessionActive = false;
 	layerPatched = null;
 	dummyTexture = null;
+	swapchain = null;
 	restoreCanvas();
+	if (width !== eyeWidth * 2 || height !== eyeHeight)
+	{
+		width = eyeWidth * 2;
+		height = eyeHeight;
+		bridge.resize(width, height);
+	}
+
 	bridge.xrState("ended", detail);
 }
 

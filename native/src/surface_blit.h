@@ -42,14 +42,18 @@ bool surfaceAcquire(SurfaceFrame& out, bool& fresh);
 // Total surfaces pushed so far.
 uint64_t surfacePushCount();
 
+// The frame id tag of the newest pushed surface (read when it arrived), for backpressure. False if it had none.
+bool surfaceLatestTag(uint64_t& tag);
+
 // Releases every retained surface.
 void surfaceReset();
 
-// Copies the left half of surface into left and the right half into right. The surface is wrapped with the
-// swapchain's pixel format (same bytes, BGRA vs BGRA_sRGB label) so the blit copies raw values and the page's
-// sRGB-encoded bytes are not encoded twice. Returns an error or "".
+// Copies the left half of surface into left and the right half into right, at each image's top-left corner. The
+// page may render below the swapchain size (resolution scale); copied gets the per-eye size copied, for imageRect.
+// The surface is wrapped with the swapchain's pixel format (same bytes, BGRA vs BGRA_sRGB label) so the blit copies
+// raw values and the page's sRGB-encoded bytes are not encoded twice. Returns an error or "".
 std::string surfaceBlit(id<MTLDevice> device, id<MTLCommandBuffer> cb, IOSurfaceRef surface, id<MTLTexture> left,
-	id<MTLTexture> right);
+	id<MTLTexture> right, MTLSize& copied);
 
 // Diagnostic, blocking: copies surface into two offscreen eye textures and checks known pixels of
 // test-pages/stereo-colors.html (red, blue, and the mid-gray strip that would read ~188 if sRGB-encoded twice).

@@ -1,7 +1,7 @@
 // Cross-process messages between Electron main, the content page's preload and the page's main world.
 // Bump PROTOCOL_VERSION when a message shape changes.
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 // Per-eye size and refresh rate from the OpenXR session; sizes the content window.
 export interface SessionInfo
@@ -22,6 +22,8 @@ export const Channels = {
 	port: "tidepool:port",
 	// preload -> main: HapticMessage when the page pulses a controller.
 	haptic: "tidepool:haptic",
+	// preload -> main: ResizeMessage when the page's render size changes (resolution scale).
+	resize: "tidepool:resize",
 } as const;
 
 export interface PortMessage
@@ -74,6 +76,16 @@ export interface SessionInfoReply
 {
 	version: number;
 	session: SessionInfo | null;
+	// --resolution-scale: multiplies the page's own framebufferScaleFactor (result clamped to 0.1..1).
+	renderScale: number;
+}
+
+// The content window's new size: 2 x eye width by eye height at the current resolution scale.
+export interface ResizeMessage
+{
+	version: number;
+	width: number;
+	height: number;
 }
 
 export interface HapticMessage
@@ -96,6 +108,8 @@ export interface MainWorldBridge
 {
 	version: number;
 	session: SessionInfo;
+	renderScale: number;
+	resize(width: number, height: number): void;
 	xrState(state: XrStateMessage["state"], detail: string): void;
 	// Registers the handler for FrameMessage JSON strings (replaces any previous one).
 	onFrame(handler: (json: string) => void): void;

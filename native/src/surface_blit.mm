@@ -14,6 +14,8 @@ namespace
 	std::mutex g_ringMutex;
 	std::deque<SurfaceFrame> g_ring; // guarded by g_ringMutex
 	uint64_t g_pushCount = 0;        // guarded by g_ringMutex
+	uint64_t g_lastPushTag = 0;      // guarded by g_ringMutex
+	bool g_lastPushTagged = false;   // guarded by g_ringMutex
 	SurfaceFrame g_current;          // OpenXR thread only
 
 	void retain(IOSurfaceRef s)
@@ -48,10 +50,14 @@ SurfaceInfo inspectSurface(IOSurfaceRef surface)
 void surfacePush(IOSurfaceRef surface, uint64_t frameCount)
 {
 	retain(surface);
+	uint64_t tag = 0;
+	bool tagged = surfaceReadTag(surface, tag);
 	IOSurfaceRef dropped = nullptr;
 	{
 		std::lock_guard<std::mutex> lock(g_ringMutex);
 		g_pushCount++;
+		g_lastPushTag = tag;
+		g_lastPushTagged = tagged;
 		g_ring.push_back({ surface, g_pushCount, frameCount, std::chrono::steady_clock::now() });
 		if (g_ring.size() > ringSize)
 		{
@@ -94,6 +100,13 @@ bool surfaceAcquire(SurfaceFrame& out, bool& fresh)
 	return g_current.surface != nullptr;
 }
 
+bool surfaceLatestTag(uint64_t& tag)
+{
+	std::lock_guard<std::mutex> lock(g_ringMutex);
+	tag = g_lastPushTag;
+	return g_lastPushTagged;
+}
+
 uint64_t surfacePushCount()
 {
 	std::lock_guard<std::mutex> lock(g_ringMutex);
@@ -121,7 +134,7 @@ void surfaceReset()
 }
 
 std::string surfaceBlit(id<MTLDevice> device, id<MTLCommandBuffer> cb, IOSurfaceRef surface, id<MTLTexture> left,
-	id<MTLTexture> right)
+	id<MTLTexture> right, MTLSize& copied)
 {
 	if (IOSurfaceGetPixelFormat(surface) != 'BGRA')
 	{
@@ -149,16 +162,12 @@ std::string surfaceBlit(id<MTLDevice> device, id<MTLCommandBuffer> cb, IOSurface
 
 	id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
 	id<MTLTexture> eyes[2] = { left, right };
+	NSUInteger half = width / 2;
+	copied = MTLSizeMake(std::min((NSUInteger)left.width, half), std::min((NSUInteger)left.height, height), 1);
 	for (NSUInteger i = 0; i < 2; i++)
 	{
-		NSUInteger eyeWidth = eyes[i].width;
-		NSUInteger x = i * eyeWidth;
-		if (x >= width)
-		{
-			continue;
-		}
-
-		NSUInteger w = std::min(eyeWidth, width - x);
+		NSUInteger x = i * half;
+		NSUInteger w = std::min((NSUInteger)eyes[i].width, half);
 		NSUInteger h = std::min((NSUInteger)eyes[i].height, height);
 		[blit copyFromTexture:src
 				  sourceSlice:0
@@ -190,7 +199,8 @@ std::string surfaceCopySelfTest(IOSurfaceRef surface)
 	id<MTLTexture> eyes[2] = { [device newTextureWithDescriptor:d], [device newTextureWithDescriptor:d] };
 
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
-	std::string error = surfaceBlit(device, cb, surface, eyes[0], eyes[1]);
+	MTLSize copied;
+	std::string error = surfaceBlit(device, cb, surface, eyes[0], eyes[1], copied);
 	if (!error.empty())
 	{
 		return "FAILED: " + error;

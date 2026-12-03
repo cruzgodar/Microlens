@@ -2,7 +2,7 @@
 // injects the IWER bundle there before any page script runs.
 import { contextBridge, ipcRenderer, webFrame } from "electron";
 import pageScript from "../dist/xr-page.txt";
-import { bridgeKey, Channels, HapticMessage, MainWorldBridge, PortMessage, PROTOCOL_VERSION, SessionInfoReply, XrStateMessage } from "./protocol";
+import { bridgeKey, Channels, HapticMessage, MainWorldBridge, PortMessage, PROTOCOL_VERSION, ResizeMessage, SessionInfoReply, XrStateMessage } from "./protocol";
 
 const reply: SessionInfoReply = ipcRenderer.sendSync(Channels.sessionInfo);
 
@@ -32,6 +32,12 @@ else
 	const bridge: MainWorldBridge = {
 		version: PROTOCOL_VERSION,
 		session: reply.session,
+		renderScale: reply.renderScale,
+		resize(width, height)
+		{
+			const message: ResizeMessage = { version: PROTOCOL_VERSION, width, height };
+			ipcRenderer.send(Channels.resize, message);
+		},
 		xrState(state, detail)
 		{
 			const message: XrStateMessage = { version: PROTOCOL_VERSION, state, detail };

@@ -69,6 +69,7 @@ namespace
 		double announcedHz = 0; // refresh rate last told to JS
 		int rateMismatch = 0;   // consecutive frames whose period disagrees with announcedHz
 		bool lastFreshBlack = false;
+		MTLSize pageEyeSize = MTLSizeMake(0, 0, 0); // per-eye size of the last page frame copied
 		uint64_t blackRunStart = 0;
 		int blackRunsLogged = 0;
 		uint64_t frameId = 0;
@@ -119,7 +120,7 @@ namespace
 	std::atomic<bool> g_stopRequested { false };
 	std::atomic<double> g_latencyFrames { 0.0 }; // page views are predicted this many display periods ahead
 	std::atomic<bool> g_fakeViews { false };     // debug: synthetic page views while the real ones are invalid
-	std::atomic<int> g_maxInFlight { 3 };        // page frames sent but not yet painted; 0 = unlimited
+	std::atomic<int> g_maxInFlight { 2 };        // page frames sent but not yet painted; 0 = unlimited
 	// Backpressure applies only while tagged frames keep coming back, so pages that don't render or can't be
 	// tagged still get every frame.
 	const auto tagTimeout = std::chrono::milliseconds(500);
@@ -623,8 +624,32 @@ namespace
 	// Views and controllers are located latency periods past this frame's display time, in STAGE (floor origin)
 	// when available. hands: per hand [active, gripValid, aimValid, grip p q, aim p q, 8 button values, pressed
 	// bits, touched bits, thumbstick x, y] (see HAND_STRIDE in protocol.ts).
+	// A page frame with this tag (low 32 bits of a frame id) has been painted: everything sent up to it is done.
+	void notePainted(Session& s, uint64_t tag)
+	{
+		uint64_t full = (s.frameId & ~0xffffffffull) | tag;
+		if (full > s.frameId)
+		{
+			full -= 1ull << 32;
+		}
+
+		s.lastTagAt = Clock::now();
+		s.lastPaintedId = std::max(s.lastPaintedId, full);
+		while (!s.inFlight.empty() && s.inFlight.front() <= s.lastPaintedId)
+		{
+			s.inFlight.pop_front();
+		}
+	}
+
 	void emitFrame(Session& s, const XrFrameState& fs, Counters& c)
 	{
+		// The newest paint's tag was read when it arrived, so a frame painted since the last acquire counts already.
+		uint64_t pushedTag = 0;
+		if (surfaceLatestTag(pushedTag))
+		{
+			notePainted(s, pushedTag);
+		}
+
 		// A GPU-bound page can't paint every frame. Sending poses faster than it paints only queues GPU work, and
 		// latency grows without bound (Checkpoint 4.1, mandelbulb). Hold them back so it renders fewer, fresh frames.
 		int cap = g_maxInFlight.load();
@@ -888,19 +913,7 @@ namespace
 				bool tagged = surfaceReadTag(page.surface, tag);
 				if (tagged)
 				{
-					// The full id: the newest one at or before now with these low 32 bits.
-					uint64_t full = (s.frameId & ~0xffffffffull) | tag;
-					if (full > s.frameId)
-					{
-						full -= 1ull << 32;
-					}
-
-					s.lastTagAt = Clock::now();
-					s.lastPaintedId = std::max(s.lastPaintedId, full);
-					while (!s.inFlight.empty() && s.inFlight.front() <= s.lastPaintedId)
-					{
-						s.inFlight.pop_front();
-					}
+					notePainted(s, tag);
 				}
 
 				if (!tagged)
@@ -958,15 +971,24 @@ namespace
 
 				bool drewPage = false;
 				bool drewScene = false;
+				MTLSize copied = MTLSizeMake(0, 0, 0);
 				@autoreleasepool
 				{
 					id<MTLCommandBuffer> cb = [s.queue commandBuffer];
 					if (usePage && acquired[0] && acquired[1])
 					{
-						std::string error = surfaceBlit(s.device, cb, page.surface, s.eyes[0].images[index[0]], s.eyes[1].images[index[1]]);
+						std::string error = surfaceBlit(s.device, cb, page.surface, s.eyes[0].images[index[0]], s.eyes[1].images[index[1]], copied);
 						if (error.empty())
 						{
 							drewPage = true;
+							if (copied.width != s.pageEyeSize.width || copied.height != s.pageEyeSize.height)
+							{
+								s.pageEyeSize = copied;
+								logf("page renders %lux%lu per eye (%.0f%% of the %dx%d swapchain); submitted as that imageRect",
+									(unsigned long)copied.width, (unsigned long)copied.height, 100.0 * (double)copied.width / s.eyes[0].width,
+									s.eyes[0].width, s.eyes[0].height);
+							}
+
 							c.windowPageFrames++;
 							c.windowStale += fresh ? 0 : 1;
 							c.windowAgeMs += std::chrono::duration<double, std::milli>(Clock::now() - page.arrived).count();
@@ -1014,7 +1036,10 @@ namespace
 						projViews[i].pose = layerViews[i].pose;
 						projViews[i].fov = layerViews[i].fov;
 						projViews[i].subImage.swapchain = s.eyes[i].swapchain;
-						projViews[i].subImage.imageRect = { { 0, 0 }, { s.eyes[i].width, s.eyes[i].height } };
+						// The page may render below the swapchain size; the compositor scales the rect up.
+						projViews[i].subImage.imageRect = drewPage
+							? XrRect2Di { { 0, 0 }, { (int32_t)copied.width, (int32_t)copied.height } }
+							: XrRect2Di { { 0, 0 }, { s.eyes[i].width, s.eyes[i].height } };
 						projViews[i].subImage.imageArrayIndex = 0;
 					}
 

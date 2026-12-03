@@ -103,10 +103,15 @@ const latencyArg = process.argv.find((arg) => arg.startsWith("--pipeline-latency
 // views were sent, so 1 would match the display time exactly. Submitting the rendered pose makes either stable.
 const pipelineLatency = latencyArg ? Number(latencyArg.slice("--pipeline-latency=".length)) : 0;
 
-// Poses sent to the page but not yet painted before new ones are held back; 0 = unlimited. 3 leaves room for the
-// normal 2-frame pipeline (frame age 1-2 in healthy runs).
+// Poses sent to the page but not yet painted before new ones are held back; 0 = unlimited. Paints are counted as
+// they arrive, so 2 covers the normal pipeline (one frame rendering, one queued).
 const inFlightArg = process.argv.find((arg) => arg.startsWith("--max-frames-in-flight="));
-const maxFramesInFlight = inFlightArg ? Number(inFlightArg.slice("--max-frames-in-flight=".length)) : 3;
+const maxFramesInFlight = inFlightArg ? Number(inFlightArg.slice("--max-frames-in-flight=".length)) : 2;
+
+// Render resolution relative to the runtime's recommended size, on top of the page's own framebufferScaleFactor
+// (WILSON's "VR Quality" slider). The product is clamped to 0.1..1.
+const scaleArg = process.argv.find((arg) => arg.startsWith("--resolution-scale="));
+const renderScale = Math.min(1, Math.max(0.1, scaleArg ? Number(scaleArg.slice("--resolution-scale=".length)) || 1 : 1));
 
 const contentUrl = resolveUrl(process.argv.find((arg) => arg.startsWith("--url="))?.slice("--url=".length));
 
@@ -169,7 +174,7 @@ function onXrEvent(event: XrEvent): void
 		log(`[xr] session: eye ${session.eyeWidth}x${session.eyeHeight}, ${session.refreshHz.toFixed(2)} Hz`);
 		if (!contentWindow)
 		{
-			contentWindow = createContentWindow({ url: contentUrl, session, sink: addon, autoEnter: !process.argv.includes("--no-auto-enter") });
+			contentWindow = createContentWindow({ url: contentUrl, session, sink: addon, autoEnter: !process.argv.includes("--no-auto-enter"), renderScale });
 		}
 	}
 
@@ -253,6 +258,7 @@ app.whenReady().then(() =>
 		}
 
 		log(`pipeline latency ${pipelineLatency} display periods (page views are predicted this far past each frame's display time; --pipeline-latency=N)`);
+		log(`resolution scale ${renderScale} (times the page's framebufferScaleFactor; --resolution-scale=N)`);
 		log(`max frames in flight ${maxFramesInFlight === 0 ? "unlimited" : maxFramesInFlight} (new poses wait while the page is this many frames behind; --max-frames-in-flight=N)`);
 		xrRunning = addon.start(onXrEvent);
 		log(`OpenXR thread ${xrRunning ? "started" : "FAILED to start"}`);
