@@ -2,7 +2,7 @@
 // injects the IWER bundle there before any page script runs.
 import { contextBridge, ipcRenderer, webFrame } from "electron";
 import pageScript from "../dist/xr-page.txt";
-import { bridgeKey, Channels, MainWorldBridge, PortMessage, PROTOCOL_VERSION, SessionInfoReply, XrStateMessage } from "./protocol";
+import { bridgeKey, Channels, HapticMessage, MainWorldBridge, PortMessage, PROTOCOL_VERSION, SessionInfoReply, XrStateMessage } from "./protocol";
 
 const reply: SessionInfoReply = ipcRenderer.sendSync(Channels.sessionInfo);
 
@@ -40,6 +40,11 @@ else
 		onFrame(handler)
 		{
 			frameHandler = handler;
+		},
+		haptic(hand, intensity, durationMs)
+		{
+			const message: HapticMessage = { version: PROTOCOL_VERSION, hand, intensity, durationMs };
+			ipcRenderer.send(Channels.haptic, message);
 		},
 	};
 

@@ -3,7 +3,7 @@
 import { BrowserWindow, ipcMain, MessageChannelMain, MessagePortMain, OffscreenSharedTexture } from "electron";
 import path from "node:path";
 import { log } from "./log";
-import { Channels, PortMessage, PROTOCOL_VERSION, SessionInfo, SessionInfoReply, XrStateMessage } from "./protocol";
+import { Channels, HapticMessage, PortMessage, PROTOCOL_VERSION, SessionInfo, SessionInfoReply, XrStateMessage } from "./protocol";
 
 export type { SessionInfo } from "./protocol";
 
@@ -24,6 +24,7 @@ export interface SurfaceSink
 	submitSurface(handle: Buffer, frameCount: number): void;
 	verifySurfaceCopy(handle: Buffer): string;
 	probeSurface(handle: Buffer, points: [number, number][]): [number, number, number][];
+	applyHaptic(hand: number, amplitude: number, durationMs: number): void;
 }
 
 // If Electron won't give us the full side-by-side size, fall back to this fraction of the per-eye size.
@@ -162,6 +163,12 @@ export function createContentWindow({ url, session, sink, autoEnter }: ContentOp
 		xrStarted = message.state === "started";
 		probeAt = xrStarted ? Date.now() + 1500 : 0;
 		log(`page WebXR session ${message.state} (${message.detail})`);
+	});
+
+	ipcMain.on(Channels.haptic, (_event, message: HapticMessage) =>
+	{
+		logFirstMessage(Channels.haptic);
+		sink.applyHaptic(message.hand === "left" ? 0 : 1, message.intensity, message.durationMs);
 	});
 
 	log(`content window requested ${width}x${height} (2 x ${session.eyeWidth}x${session.eyeHeight}), got content size ${win.getContentSize().join("x")}`);

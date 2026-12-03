@@ -5,6 +5,7 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
+#include "input.h"
 #include "surface_blit.h"
 #include "test_scene.h"
 #include "xr_session.h"
@@ -59,6 +60,8 @@ namespace
 		id<MTLCommandQueue> queue = nil;
 		Eye eyes[2];
 		TestScene scene;
+		input::Input input;
+		bool inputReady = false;
 		float floorY = -1.6f; // LOCAL-space floor height; replaced by the STAGE origin once it is located
 		bool floorFromStage = false;
 		bool sessionInfoSent = false;
@@ -89,6 +92,8 @@ namespace
 		uint64_t tagAgeMax = 0;
 		uint64_t tagUnreadable = 0;     // page frames whose id tag couldn't be read (submitted with the current pose)
 		uint64_t tagUnmatched = 0;      // tag read but its pose is older than the last 16 frames
+		uint64_t handActive[2] = {};    // page view messages with the controller active
+		uint64_t handTracked[2] = {};   // ...and both grip and aim located
 		double windowWaitMs = 0;
 		XrTime lastDisplayTime = 0;
 	};
@@ -102,6 +107,15 @@ namespace
 	std::atomic<double> g_latencyFrames { 0.0 }; // page views are predicted this many display periods ahead
 	std::atomic<bool> g_fakeViews { false };     // debug: synthetic page views while the real ones are invalid
 	std::set<std::string> g_loggedOnce; // OpenXR thread only
+
+	struct HapticPulse
+	{
+		int hand;
+		float amplitude;
+		double durationMs;
+	};
+	std::mutex g_hapticMutex;
+	std::vector<HapticPulse> g_haptics; // guarded by g_hapticMutex
 
 	void emit(const std::string& type, const std::string& message)
 	{
@@ -439,6 +453,14 @@ namespace
 		check(xrCreateReferenceSpace(s.session, &rs, &s.stageSpace), "xrCreateReferenceSpace(STAGE)");
 		rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
 		check(xrCreateReferenceSpace(s.session, &rs, &s.viewSpace), "xrCreateReferenceSpace(VIEW)");
+
+		s.inputReady = s.input.init(s.instance, s.session, [](XrResult r, const char* what, bool perFrame)
+			{ return check(r, what, perFrame); }, [](const std::string& line) { emit("log", line); });
+		if (!s.inputReady)
+		{
+			logf("input: controller actions unavailable; continuing without controllers");
+		}
+
 		return true;
 	}
 
@@ -479,6 +501,15 @@ namespace
 				else if (e->state == XR_SESSION_STATE_EXITING || e->state == XR_SESSION_STATE_LOSS_PENDING)
 				{
 					return false;
+				}
+			}
+
+			else if (ev.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED)
+			{
+				logf("interaction profile changed");
+				if (s.inputReady)
+				{
+					s.input.logProfiles();
 				}
 			}
 
@@ -571,8 +602,10 @@ namespace
 	}
 
 	// Per-frame view message for the page (IWER host frame), as JSON:
-	// { id, aheadMs, stage, views: [px, py, pz, qx, qy, qz, qw, left, right, up, down] x 2, local: [p, q] }.
-	// Views are located latency periods past this frame's display time, in STAGE (floor origin) when available.
+	// { id, aheadMs, stage, views: [px, py, pz, qx, qy, qz, qw, left, right, up, down] x 2, local: [p, q], hands }.
+	// Views and controllers are located latency periods past this frame's display time, in STAGE (floor origin)
+	// when available. hands: per hand [active, gripValid, aimValid, grip p q, aim p q, 8 button values, pressed
+	// bits, touched bits, thumbstick x, y] (see HAND_STRIDE in protocol.ts).
 	void emitFrame(Session& s, const XrFrameState& fs, Counters& c)
 	{
 		XrSpace base = s.stageSpace != XR_NULL_HANDLE ? s.stageSpace : s.localSpace;
@@ -622,7 +655,12 @@ namespace
 		XrTime now = xrNow(s);
 		double aheadMs = now != 0 ? (double)(target - now) / 1e6 : (g_latencyFrames.load() + 1) * (double)fs.predictedDisplayPeriod / 1e6;
 
-		char buf[768];
+		if (s.inputReady)
+		{
+			s.input.locate(base, target);
+		}
+
+		char buf[2048];
 		int len = snprintf(buf, sizeof(buf), "{\"id\":%llu,\"aheadMs\":%.3f,\"stage\":%s,\"views\":[", (unsigned long long)s.frameId,
 			aheadMs, stage ? "true" : "false");
 		for (int i = 0; i < 2; i++)
@@ -634,8 +672,29 @@ namespace
 				f.angleLeft, f.angleRight, f.angleUp, f.angleDown);
 		}
 
-		snprintf(buf + len, sizeof(buf) - len, "],\"local\":[%.5f,%.5f,%.5f,%.6f,%.6f,%.6f,%.6f]}", local.position.x,
+		len += snprintf(buf + len, sizeof(buf) - len, "],\"local\":[%.5f,%.5f,%.5f,%.6f,%.6f,%.6f,%.6f],\"hands\":[", local.position.x,
 			local.position.y, local.position.z, local.orientation.x, local.orientation.y, local.orientation.z, local.orientation.w);
+		for (int h = 0; h < 2; h++)
+		{
+			const input::Hand& hand = s.input.hands[h];
+			const XrPosef& g = hand.grip;
+			const XrPosef& a = hand.aim;
+			len += snprintf(buf + len, sizeof(buf) - len,
+				"%s[%d,%d,%d,%.5f,%.5f,%.5f,%.6f,%.6f,%.6f,%.6f,%.5f,%.5f,%.5f,%.6f,%.6f,%.6f,%.6f", h == 0 ? "" : ",",
+				hand.active ? 1 : 0, hand.gripValid ? 1 : 0, hand.aimValid ? 1 : 0, g.position.x, g.position.y, g.position.z,
+				g.orientation.x, g.orientation.y, g.orientation.z, g.orientation.w, a.position.x, a.position.y, a.position.z,
+				a.orientation.x, a.orientation.y, a.orientation.z, a.orientation.w);
+			for (int i = 0; i < input::SlotCount; i++)
+			{
+				len += snprintf(buf + len, sizeof(buf) - len, ",%.4f", hand.values[i]);
+			}
+
+			len += snprintf(buf + len, sizeof(buf) - len, ",%u,%u,%.4f,%.4f]", hand.pressed, hand.touched, hand.thumbX, hand.thumbY);
+			c.handActive[h] += hand.active ? 1 : 0;
+			c.handTracked[h] += hand.gripValid && hand.aimValid ? 1 : 0;
+		}
+
+		snprintf(buf + len, sizeof(buf) - len, "]}");
 
 		if (g_loggedOnce.insert("first-page-view-message").second)
 		{
@@ -688,6 +747,21 @@ namespace
 		}
 
 		s.frameId++;
+		if (s.inputReady)
+		{
+			s.input.sync();
+			std::vector<HapticPulse> pulses;
+			{
+				std::lock_guard<std::mutex> lock(g_hapticMutex);
+				pulses.swap(g_haptics);
+			}
+
+			for (const HapticPulse& p : pulses)
+			{
+				s.input.haptic(p.hand, p.amplitude, p.durationMs, 0);
+			}
+		}
+
 		if (fs.shouldRender)
 		{
 			emitFrame(s, fs, c);
@@ -920,6 +994,13 @@ namespace
 				(unsigned long long)c.pageFramesInvalid, g_latencyFrames.load());
 		}
 
+		if (c.handActive[0] + c.handActive[1] > 0)
+		{
+			logf("input: left active %llu tracked %llu, right active %llu tracked %llu (of %llu view messages)",
+				(unsigned long long)c.handActive[0], (unsigned long long)c.handTracked[0], (unsigned long long)c.handActive[1],
+				(unsigned long long)c.handTracked[1], (unsigned long long)c.pageFramesSent);
+		}
+
 		Counters next;
 		next.lastDisplayTime = c.lastDisplayTime;
 		next.pushCountAtStart = pushes;
@@ -929,6 +1010,8 @@ namespace
 	void teardown(Session& s)
 	{
 		s.scene = TestScene {};
+		s.input.destroy();
+		s.inputReady = false;
 		for (Eye& eye : s.eyes)
 		{
 			eye.images.clear();
@@ -1100,6 +1183,15 @@ namespace xr
 	void setDebugFakeViews(bool enabled)
 	{
 		g_fakeViews = enabled;
+	}
+
+	void applyHaptic(int hand, float amplitude, double durationMs)
+	{
+		std::lock_guard<std::mutex> lock(g_hapticMutex);
+		if (g_haptics.size() < 32)
+		{
+			g_haptics.push_back({ hand, amplitude, durationMs });
+		}
 	}
 
 	Stats getStats()

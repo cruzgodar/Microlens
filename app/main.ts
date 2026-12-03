@@ -75,6 +75,7 @@ interface Addon
 	submitSurface(handle: Buffer, frameCount: number): void;
 	verifySurfaceCopy(handle: Buffer): string;
 	probeSurface(handle: Buffer, points: [number, number][]): [number, number, number][];
+	applyHaptic(hand: number, amplitude: number, durationMs: number): void;
 }
 
 const defaultUrl = pathToFileURL(path.join(__dirname, "..", "test-pages", "stereo-colors.html")).href;

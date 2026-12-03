@@ -6,9 +6,9 @@
 // whole (side-by-side, 2 x eye width) window for Electron to paint. No extra copy.
 //
 // Each OpenXR frame's view message (pose + FOV per eye, predicted ahead; see FrameMessage) runs one page XR frame.
-import { HOST_VIEW_STRIDE, metaQuest3, XRDevice } from "iwer/host";
+import { HOST_VIEW_STRIDE, metaQuest3, XRDevice, XRHostInputMode } from "iwer/host";
 import type { XRHostBackend, XRHostFrame, XRHostSwapchain, XRHostSwapchainOptions } from "iwer/host";
-import { bridgeKey, FrameMessage, MainWorldBridge } from "./protocol";
+import { bridgeKey, FrameMessage, Hand, HAND_BUTTONS, MainWorldBridge } from "./protocol";
 
 const bridge = (window as unknown as Record<string, MainWorldBridge>)[bridgeKey];
 const { eyeWidth, eyeHeight, refreshHz } = bridge.session;
@@ -192,6 +192,83 @@ const device = new XRDevice(
 );
 device.installRuntime({ forceInstall: true });
 
+// --- controllers: the addon's OpenXR action state, written into IWER's host input before each frame ---
+
+const hostInput = device.enableHostInput({
+	onHaptic: (handedness, intensity, durationMs) =>
+	{
+		bridge.haptic(handedness, intensity, durationMs);
+	},
+});
+
+function applyHands(hands: number[][] | undefined): void
+{
+	for (let h = 0; h < 2; h++)
+	{
+		const data = hands?.[h];
+		const state = h === 0 ? hostInput.left : hostInput.right;
+		if (!data || data[Hand.active] !== 1)
+		{
+			state.mode = XRHostInputMode.None;
+			continue;
+		}
+
+		state.mode = XRHostInputMode.Controller;
+		state.gripValid = data[Hand.gripValid] === 1;
+		state.targetRayValid = data[Hand.aimValid] === 1;
+		for (let i = 0; i < 7; i++)
+		{
+			state.grip[i] = data[Hand.grip + i];
+			state.targetRay[i] = data[Hand.aim + i];
+		}
+
+		const pressed = data[Hand.pressed];
+		const touched = data[Hand.touched];
+		for (let i = 0; i < HAND_BUTTONS; i++)
+		{
+			state.buttonValues[i] = data[Hand.values + i];
+			state.buttonPressed[i] = (pressed >> i) & 1;
+			state.buttonTouched[i] = (touched >> i) & 1;
+		}
+
+		// WebXR gamepads: thumbstick up is -1.
+		state.axes[0] = 0;
+		state.axes[1] = 0;
+		state.axes[2] = data[Hand.thumbX];
+		state.axes[3] = -data[Hand.thumbY];
+	}
+}
+
+function describeSource(source: XRInputSource): string
+{
+	return `${source.handedness} ${source.targetRayMode} [${source.profiles.join(", ")}]${source.gamepad ? `, gamepad ${source.gamepad.buttons.length} buttons ${source.gamepad.axes.length} axes` : ""}`;
+}
+
+function watchInput(session: XRSession): void
+{
+	session.addEventListener("inputsourceschange", (event) =>
+	{
+		const e = event as XRInputSourcesChangeEvent;
+		for (const source of e.added)
+		{
+			log(`input source added: ${describeSource(source)}`);
+		}
+
+		for (const source of e.removed)
+		{
+			log(`input source removed: ${describeSource(source)}`);
+		}
+	});
+
+	for (const type of ["selectstart", "select", "selectend", "squeezestart", "squeeze", "squeezeend"])
+	{
+		session.addEventListener(type, (event) =>
+		{
+			log(`${type} (${(event as XRInputSourceEvent).inputSource.handedness})`);
+		});
+	}
+}
+
 // Every layer renders into its canvas's default framebuffer (patched on the prototype so the first frame does too).
 Object.defineProperty((window as unknown as { XRWebGLLayer: { prototype: object } }).XRWebGLLayer.prototype, "framebuffer", {
 	get: () => null,
@@ -205,6 +282,7 @@ function onSessionStarted(session: XRSession, mode: string): void
 {
 	sessionActive = true;
 	session.addEventListener("end", () => onSessionEnded("session end event"));
+	watchInput(session);
 	bridge.xrState("started", mode);
 }
 
@@ -435,6 +513,7 @@ bridge.onFrame((json: string) =>
 	(hostFrame.views as Float32Array).set(message.views);
 	(hostFrame.localPose as Float32Array).set(message.local);
 	hostFrame.baseIsStage = message.stage;
+	applyHands(message.hands);
 
 	const start = performance.now();
 	hostFrame.predictedDisplayTime = start + message.aheadMs;

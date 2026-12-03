@@ -1,7 +1,7 @@
 // Cross-process messages between Electron main, the content page's preload and the page's main world.
 // Bump PROTOCOL_VERSION when a message shape changes.
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 // Per-eye size and refresh rate from the OpenXR session; sizes the content window.
 export interface SessionInfo
@@ -20,6 +20,8 @@ export const Channels = {
 	wantPort: "tidepool:want-port",
 	// main -> preload: PortMessage, with a MessagePort that carries FrameMessage JSON strings.
 	port: "tidepool:port",
+	// preload -> main: HapticMessage when the page pulses a controller.
+	haptic: "tidepool:haptic",
 } as const;
 
 export interface PortMessage
@@ -41,12 +43,43 @@ export interface FrameMessage
 	views: number[];
 	// LOCAL's pose in the base space: position, orientation.
 	local: number[];
+	// Left and right controller, HAND_STRIDE numbers each (see Hand), in the same space and at the same time as
+	// the views.
+	hands: number[][];
 }
+
+// Offsets into one FrameMessage.hands entry. Poses are position x, y, z, orientation x, y, z, w. Buttons are in
+// the xr-standard gamepad order IWER's Touch config uses: trigger, squeeze, (touchpad), thumbstick, X/A, Y/B,
+// thumbrest, menu (left only). Pressed and touched are bit masks over those slots. Thumbstick y is OpenXR's
+// (+1 forward); WebXR's gamepad axis is the opposite.
+export const Hand = {
+	active: 0,
+	gripValid: 1,
+	aimValid: 2,
+	grip: 3,
+	aim: 10,
+	values: 17,
+	pressed: 25,
+	touched: 26,
+	thumbX: 27,
+	thumbY: 28,
+} as const;
+
+export const HAND_STRIDE = 29;
+export const HAND_BUTTONS = 8;
 
 export interface SessionInfoReply
 {
 	version: number;
 	session: SessionInfo | null;
+}
+
+export interface HapticMessage
+{
+	version: number;
+	hand: "left" | "right";
+	intensity: number;
+	durationMs: number;
 }
 
 export interface XrStateMessage
@@ -64,6 +97,7 @@ export interface MainWorldBridge
 	xrState(state: XrStateMessage["state"], detail: string): void;
 	// Registers the handler for FrameMessage JSON strings (replaces any previous one).
 	onFrame(handler: (json: string) => void): void;
+	haptic(hand: HapticMessage["hand"], intensity: number, durationMs: number): void;
 }
 
 export const bridgeKey = "__tidepool";

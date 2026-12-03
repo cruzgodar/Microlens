@@ -46,6 +46,9 @@
 	<script>
 		// Minimal WebXR test: a floor grid with axis markers (+X red, -Z blue, +Y green) and a 20 cm cube 1 m in
 		// front at 1.6 m, in a local-floor reference space. Front face yellow.
+		// Controllers: a 2 m ray from each aim pose (yellow while selecting) and a 4 cm box at each grip (green while
+		// squeezing). Select toggles the cube's size (with a haptic pulse), thumbsticks push it (forward = away),
+		// A/X resets it.
 		const button = document.getElementById("enter-vr");
 		const status = document.getElementById("status");
 		const canvas = document.getElementById("canvas");
@@ -55,10 +58,11 @@
 			layout(location = 0) in vec3 position;
 			layout(location = 1) in vec3 color;
 			uniform mat4 mvp;
+			uniform vec3 tint;
 			out vec3 vColor;
 			void main()
 			{
-				vColor = color;
+				vColor = color * tint;
 				gl_Position = mvp * vec4(position, 1.0);
 			}`;
 
@@ -89,6 +93,7 @@
 		gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragmentSource));
 		gl.linkProgram(program);
 		const mvpLoc = gl.getUniformLocation(program, "mvp");
+		const tintLoc = gl.getUniformLocation(program, "tint");
 
 		function makeMesh(data)
 		{
@@ -125,7 +130,7 @@
 		function cubeData()
 		{
 			const h = 0.1;
-			const c = [0, 1.6, -1];
+			const c = [0, 0, 0];
 			const faces = [
 				[[h, -h, -h], [h, h, -h], [h, h, h], [h, -h, h], [0.9, 0.2, 0.2]],
 				[[-h, -h, h], [-h, h, h], [-h, h, -h], [-h, -h, -h], [0.5, 0.1, 0.1]],
@@ -146,8 +151,48 @@
 			return v;
 		}
 
+		function boxData(h)
+		{
+			const v = [];
+			const corners = [[-h, -h, -h], [h, -h, -h], [h, h, -h], [-h, h, -h], [-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]];
+			const faces = [[0, 1, 2, 3], [5, 4, 7, 6], [4, 0, 3, 7], [1, 5, 6, 2], [3, 2, 6, 7], [4, 5, 1, 0]];
+			faces.forEach((f, i) =>
+			{
+				const shade = 0.6 + 0.08 * i;
+				for (const k of [f[0], f[1], f[2], f[0], f[2], f[3]])
+				{
+					v.push(...corners[k], shade, shade, shade);
+				}
+			});
+			return v;
+		}
+
 		const grid = makeMesh(gridData());
 		const cube = makeMesh(cubeData());
+		const box = makeMesh(boxData(0.02));
+		const ray = makeMesh([0, 0, 0, 1, 1, 1, 0, 0, -2, 1, 1, 1]);
+		const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+
+		const cubeHome = [0, 1.6, -1];
+		const cubePosition = [...cubeHome];
+		let cubeScale = 1;
+		const selecting = new Set();
+		const squeezing = new Set();
+		let lastTime = 0;
+
+		function cubeMatrix()
+		{
+			const s = cubeScale;
+			return new Float32Array([s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, cubePosition[0], cubePosition[1], cubePosition[2], 1]);
+		}
+
+		function draw(viewProjection, model, mesh, mode, tint)
+		{
+			gl.uniformMatrix4fv(mvpLoc, false, multiply(viewProjection, model));
+			gl.uniform3fv(tintLoc, tint);
+			gl.bindVertexArray(mesh.vao);
+			gl.drawArrays(mode, 0, mesh.count);
+		}
 
 		function multiply(a, b)
 		{
@@ -187,18 +232,52 @@
 				return;
 			}
 
+			// Thumbsticks push the cube (1 m/s at full tilt); A/X (button 4) resets it.
+			const dt = lastTime ? Math.min((time - lastTime) / 1000, 0.1) : 0;
+			lastTime = time;
+			const controllers = [];
+			for (const source of session.inputSources)
+			{
+				const gamepad = source.gamepad;
+				if (gamepad && gamepad.axes.length >= 4)
+				{
+					cubePosition[0] += gamepad.axes[2] * dt;
+					cubePosition[2] += gamepad.axes[3] * dt;
+				}
+
+				if (gamepad && gamepad.buttons[4]?.pressed)
+				{
+					cubePosition.splice(0, 3, ...cubeHome);
+					cubeScale = 1;
+				}
+
+				const aim = frame.getPose(source.targetRaySpace, refSpace);
+				const grip = source.gripSpace ? frame.getPose(source.gripSpace, refSpace) : null;
+				controllers.push({ source, aim, grip });
+			}
+
 			gl.enable(gl.DEPTH_TEST);
 			gl.useProgram(program);
 			for (const view of pose.views)
 			{
 				const vp = layer.getViewport(view);
 				gl.viewport(vp.x, vp.y, vp.width, vp.height);
-				const mvp = multiply(view.projectionMatrix, view.transform.inverse.matrix);
-				gl.uniformMatrix4fv(mvpLoc, false, mvp);
-				gl.bindVertexArray(grid.vao);
-				gl.drawArrays(gl.LINES, 0, grid.count);
-				gl.bindVertexArray(cube.vao);
-				gl.drawArrays(gl.TRIANGLES, 0, cube.count);
+				const viewProjection = multiply(view.projectionMatrix, view.transform.inverse.matrix);
+				const white = [1, 1, 1];
+				draw(viewProjection, identity, grid, gl.LINES, white);
+				draw(viewProjection, cubeMatrix(), cube, gl.TRIANGLES, white);
+				for (const { source, aim, grip } of controllers)
+				{
+					if (aim)
+					{
+						draw(viewProjection, aim.transform.matrix, ray, gl.LINES, selecting.has(source) ? [1, 0.9, 0.2] : white);
+					}
+
+					if (grip)
+					{
+						draw(viewProjection, grip.transform.matrix, box, gl.TRIANGLES, squeezing.has(source) ? [0.3, 1, 0.3] : white);
+					}
+				}
 			}
 
 			gl.bindVertexArray(null);
@@ -207,7 +286,12 @@
 			if (time - windowStart >= 1000)
 			{
 				const p = pose.transform.position;
-				console.log(`pose-cube: ${(frames * 1000 / (time - windowStart)).toFixed(1)} XR frames/s, ${pose.views.length} views, viewer at (${p.x.toFixed(3)}, ${p.y.toFixed(3)}, ${p.z.toFixed(3)})`);
+				const hands = controllers.map(({ source, aim, grip }) =>
+				{
+					const a = aim?.transform.position;
+					return `${source.handedness} aim ${a ? `(${a.x.toFixed(2)}, ${a.y.toFixed(2)}, ${a.z.toFixed(2)})` : "none"} grip ${grip ? "ok" : "none"}`;
+				});
+				console.log(`pose-cube: ${(frames * 1000 / (time - windowStart)).toFixed(1)} XR frames/s, ${pose.views.length} views, viewer at (${p.x.toFixed(3)}, ${p.y.toFixed(3)}, ${p.z.toFixed(3)}); ${hands.length ? hands.join("; ") : "no controllers"}`);
 				frames = 0;
 				windowStart = time;
 			}
@@ -221,6 +305,15 @@
 				console.log("pose-cube: session ended");
 				session = null;
 				status.textContent = "session ended";
+			});
+			session.addEventListener("selectstart", (e) => selecting.add(e.inputSource));
+			session.addEventListener("selectend", (e) => selecting.delete(e.inputSource));
+			session.addEventListener("squeezestart", (e) => squeezing.add(e.inputSource));
+			session.addEventListener("squeezeend", (e) => squeezing.delete(e.inputSource));
+			session.addEventListener("select", (e) =>
+			{
+				cubeScale = cubeScale === 1 ? 0.5 : 1;
+				e.inputSource.gamepad?.hapticActuators?.[0]?.pulse(0.6, 80);
 			});
 			await gl.makeXRCompatible();
 			session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
