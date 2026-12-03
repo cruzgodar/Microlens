@@ -2,7 +2,7 @@
 // its eye size, renders the page (--url=..., else the last URL, else test-pages/stereo-colors.html) in a hidden
 // offscreen window shown in the browser window's page area. --no-xr skips OpenXR (browser only, for working without
 // the headset).
-import { app, Menu, MenuItemConstructorOptions, screen, WebContents } from "electron";
+import { app, Menu, MenuItemConstructorOptions, powerSaveBlocker, screen, WebContents } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -313,7 +313,6 @@ function openContent(session: SessionInfo): void
 		{
 			pageInXr = active;
 			addon.setPageXrActive(active);
-			addon.pageViewSetHidden(active);
 			sendState();
 		},
 		onNavigationState: sendState,
@@ -523,6 +522,11 @@ app.whenReady().then(() =>
 		}
 
 		openShell();
+		// App Nap slows the app's timers once its windows are in the background (e.g. while in VR), which drops the
+		// hidden page to about 60 fps after ~15 s.
+		const napBlocker = powerSaveBlocker.start("prevent-app-suspension");
+		log(`App Nap blocked: ${powerSaveBlocker.isStarted(napBlocker)}`);
+
 		log(`auto Enter VR ${autoEnter ? "on" : "off (--auto-enter turns it on)"}`);
 		addon.setPipelineLatency(pipelineLatency);
 		addon.setMaxFramesInFlight(maxFramesInFlight);

@@ -16,10 +16,10 @@ const forward = $<HTMLButtonElement>("forward");
 const headset = $<HTMLSpanElement>("headset");
 const page = $<HTMLDivElement>("page");
 const placeholder = $<HTMLDivElement>("placeholder");
-const placeholderText = $<HTMLSpanElement>("placeholder-text");
 const exitVr = $<HTMLButtonElement>("exit-vr");
 
-// Input goes to the page only while it's on screen.
+// Input goes to the page only while it's laid out for the window (not while waiting or in VR, when the window keeps
+// showing the last frame from before VR).
 let pageLive = false;
 
 // --- toolbar ---
@@ -72,8 +72,7 @@ shell.onState((state: ShellState) =>
 	headset.className = state.headset === "FOCUSED" ? "on" : state.headset === "VISIBLE" || state.headset === "SYNCHRONIZED" ? "warn" : "";
 
 	pageLive = !state.waiting && !state.pageInXr;
-	placeholder.hidden = pageLive;
-	placeholderText.textContent = state.waiting ? "Waiting for the headset session…" : "In VR";
+	placeholder.hidden = !state.waiting;
 	exitVr.hidden = !state.pageInXr;
 
 	recent.replaceChildren(...state.recentUrls.map((url) =>

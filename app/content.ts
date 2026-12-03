@@ -64,6 +64,12 @@ const cursorNames: Record<string, string> = {
 interface PaintWindow
 {
 	start: number;
+	inputs: number;
+	wheels: number;
+	submitMs: number;
+	showMs: number;
+	gapMax: number;
+	lastPaint: number;
 	paints: number;
 	frameGaps: number;
 	lastFrameCount: number;
@@ -174,7 +180,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 	let { autoEnter, browse } = options;
 	const width = browse.width;
 	const height = browse.height;
-	const frameRate = Math.round(session.refreshHz);
+	let frameRate = Math.round(session.refreshHz);
 
 	const win = new BrowserWindow({
 		show: false,
@@ -220,6 +226,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 	{
 		logFirstMessage(Channels.xrState);
 		xrStarted = message.state === "started";
+		awaitingBrowsePaint = !xrStarted;
 		probeAt = xrStarted ? Date.now() + 1500 : 0;
 		log(`page WebXR session ${message.state} (${message.detail})`);
 		onXrState(xrStarted);
@@ -261,11 +268,27 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 	win.webContents.setFrameRate(frameRate);
 	log(`content frame rate set to ${frameRate}, reads back ${win.webContents.getFrameRate()}`);
 
+	// A wheel scroll leaves the offscreen page painting at 60 fps until the frame rate is set again (Electron 45;
+	// getFrameRate still reads back the old value). Setting it to another value and back restores it once the
+	// wheel events stop. During the scroll itself it stays near 60.
+	let restoreTimer: NodeJS.Timeout | undefined;
+
+	function scheduleFrameRateRestore(): void
+	{
+		clearTimeout(restoreTimer);
+		restoreTimer = setTimeout(() =>
+		{
+			win.webContents.setFrameRate(frameRate - 1);
+			win.webContents.setFrameRate(frameRate);
+		}, 100);
+	}
+
+	let awaitingBrowsePaint = false;
 	let firstPaint = true;
 	let popupLogged = false;
 	let verifyNextFrame = false;
 	let lastSize = "";
-	let stats: PaintWindow = { start: Date.now(), paints: 0, frameGaps: 0, lastFrameCount: -1, dirtyFull: 0 };
+	let stats: PaintWindow = { start: Date.now(), inputs: 0, wheels: 0, submitMs: 0, showMs: 0, gapMax: 0, lastPaint: 0, paints: 0, frameGaps: 0, lastFrameCount: -1, dirtyFull: 0 };
 
 	win.webContents.on("paint", (event, dirty) =>
 	{
@@ -355,11 +378,29 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 			// The addon retains the IOSurface (and copies it for the page area), so the texture can be released right after.
 			if (info.widgetType === "frame" && info.handle.ioSurface)
 			{
+				const t0 = performance.now();
 				sink.submitSurface(info.handle.ioSurface, frameCount ?? 0);
-				if (!xrStarted)
+				const t1 = performance.now();
+				// In VR the browser window keeps the last page frame. Afterwards, wait for a paint at the browsing size.
+				if (awaitingBrowsePaint && info.codedSize.width === browse.width && info.codedSize.height === browse.height)
+				{
+					awaitingBrowsePaint = false;
+				}
+
+				if (!xrStarted && !awaitingBrowsePaint)
 				{
 					sink.pageViewShow(info.handle.ioSurface);
 				}
+
+				const t2 = performance.now();
+				stats.submitMs += t1 - t0;
+				stats.showMs += t2 - t1;
+				if (stats.lastPaint)
+				{
+					stats.gapMax = Math.max(stats.gapMax, t0 - stats.lastPaint);
+				}
+
+				stats.lastPaint = t0;
 			}
 
 			else if (info.widgetType === "popup" && !popupLogged)
@@ -380,8 +421,8 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		const elapsed = (Date.now() - stats.start) / 1000;
 		if (elapsed >= 1)
 		{
-			log(`paint: ${(stats.paints / elapsed).toFixed(1)}/s, codedSize ${size}, ${info.pixelFormat}, frameCount gaps ${stats.frameGaps}, full-frame dirty ${stats.dirtyFull}/${stats.paints}`);
-			stats = { start: Date.now(), paints: 0, frameGaps: 0, lastFrameCount: stats.lastFrameCount, dirtyFull: 0 };
+			log(`paint: ${(stats.paints / elapsed).toFixed(1)}/s, codedSize ${size}, ${info.pixelFormat}, frameCount gaps ${stats.frameGaps}, full-frame dirty ${stats.dirtyFull}/${stats.paints}, submit ${(stats.submitMs / Math.max(1, stats.paints)).toFixed(2)} ms, show ${(stats.showMs / Math.max(1, stats.paints)).toFixed(2)} ms, max gap ${stats.gapMax.toFixed(0)} ms${stats.inputs ? `, input ${(stats.inputs / elapsed).toFixed(0)}/s (wheel ${(stats.wheels / elapsed).toFixed(0)}/s)` : ""}`);
+			stats = { start: Date.now(), inputs: 0, wheels: 0, submitMs: 0, showMs: 0, gapMax: 0, lastPaint: stats.lastPaint, paints: 0, frameGaps: 0, lastFrameCount: stats.lastFrameCount, dirtyFull: 0 };
 		}
 	});
 
@@ -407,6 +448,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		if (xrStarted)
 		{
 			xrStarted = false;
+			awaitingBrowsePaint = true;
 			log("page navigated away during its WebXR session");
 			onXrState(false);
 		}
@@ -517,7 +559,8 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		{
 			// Later sessionInfo replies (page reloads) get the new rate too.
 			session.refreshHz = hz;
-			win.webContents.setFrameRate(Math.round(hz));
+			frameRate = Math.round(hz);
+			win.webContents.setFrameRate(frameRate);
 			log(`content frame rate set to ${Math.round(hz)}, reads back ${win.webContents.getFrameRate()}`);
 		},
 		navigate(next: string)
@@ -574,6 +617,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 				win.webContents.focus();
 			}
 
+			stats.inputs++;
 			// Points to the hidden window's pixels.
 			const s = browse.scale;
 			if (event.x !== undefined && event.y !== undefined)
@@ -584,6 +628,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 
 			if (event.type === "mouseWheel")
 			{
+				stats.wheels++;
 				const wheel: Electron.MouseWheelInputEvent = {
 					type: "mouseWheel",
 					x: event.x ?? 0,
@@ -595,6 +640,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 					modifiers: event.modifiers as Electron.MouseWheelInputEvent["modifiers"],
 				};
 				win.webContents.sendInputEvent(wheel);
+				scheduleFrameRateRestore();
 				return;
 			}
 

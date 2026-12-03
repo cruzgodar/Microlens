@@ -113,6 +113,22 @@
 			box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
 		}
 
+		#toolbar #exit-vr
+		{
+			width: auto;
+			padding: 0 12px;
+			margin-right: 4px;
+			background: var(--accent);
+			color: white;
+			font-size: 13px;
+			font-weight: 500;
+		}
+
+		#toolbar #exit-vr:hover
+		{
+			background: color-mix(in srgb, var(--accent) 85%, black);
+		}
+
 		#headset
 		{
 			color: var(--muted);
@@ -157,8 +173,6 @@
 			position: absolute;
 			inset: 0;
 			display: flex;
-			flex-direction: column;
-			gap: 12px;
 			align-items: center;
 			justify-content: center;
 			color: #6b6b76;
@@ -166,14 +180,9 @@
 			background: #f4f4f6;
 		}
 
-		#placeholder button
+		#placeholder[hidden]
 		{
-			padding: 7px 16px;
-			border: none;
-			border-radius: 7px;
-			background: #2a6df4;
-			color: white;
-			font: inherit;
+			display: none;
 		}
 	</style>
 </head>
@@ -186,14 +195,12 @@
 			<input id="url" list="recent" spellcheck="false" autocomplete="off" placeholder="Enter a URL">
 			<datalist id="recent"></datalist>
 		</form>
+		<button id="exit-vr" title="Exit VR (⌘E)" hidden>Exit VR</button>
 		<span id="headset">headset</span>
 	</div>
 
 	<div id="page" tabindex="0">
-		<div id="placeholder">
-			<span id="placeholder-text">Waiting for the headset session…</span>
-			<button id="exit-vr" hidden>Exit VR</button>
-		</div>
+		<div id="placeholder">Waiting for the headset session…</div>
 	</div>
 
 	<script src="../dist/shell-ui.js"></script>

@@ -37,6 +37,8 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 		minHeight: 320,
 		title: "Tidepool",
 		useContentSize: true,
+		// Automated tests open the window without taking focus.
+		show: !process.env.TIDEPOOL_INACTIVE,
 		webPreferences: {
 			contextIsolation: true,
 			preload: path.join(__dirname, "preload-shell.js"),
@@ -60,6 +62,11 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 		pageFocused = Boolean(focused);
 	});
 	ipcMain.on(ShellChannels.input, (_e, event: ShellInputEvent) => handlers.input(event));
+
+	if (process.env.TIDEPOOL_INACTIVE)
+	{
+		win.showInactive();
+	}
 
 	win.on("closed", () => handlers.closed());
 	win.webContents.on("render-process-gone", (_e, details) => log(`shell renderer gone: ${details.reason}`));

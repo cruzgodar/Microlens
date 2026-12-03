@@ -668,7 +668,9 @@ setInterval(() =>
 		if (canvas)
 		{
 			const rect = canvas.getBoundingClientRect();
-			if (Math.round(rect.left) !== 0 || Math.round(rect.top) !== 0 || Math.round(rect.width) !== window.innerWidth || Math.round(rect.height) !== window.innerHeight)
+			// Within a CSS pixel: at page zoom 2 an odd window height is a fractional viewport (innerHeight rounds down).
+			const off = (a: number, b: number) => Math.abs(a - b) > 1;
+			if (off(rect.left, 0) || off(rect.top, 0) || off(rect.width, window.innerWidth) || off(rect.height, window.innerHeight))
 			{
 				problems.push(`canvas shown at ${Math.round(rect.left)},${Math.round(rect.top)} ${Math.round(rect.width)}x${Math.round(rect.height)}, not full window`);
 			}
