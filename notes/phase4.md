@@ -52,3 +52,11 @@ Found during the mandelbulb test (log `run-20261202-192907.txt`): zooming in clo
 - Frame age climbs past the 16-frame pose ring (over 180 ms), so the stale frames go out with the current pose.
 
 The raymarcher gets heavier near the surface. With no backpressure, poses keep queueing faster than the GPU can draw them, so latency builds up instead of the frame rate dropping. Candidate fix: limit how many frames can be in flight (do not send a new pose while the page is more than about 2 frames behind its last painted tag, with a timeout for pages that are not rendering or not tagged). That way a GPU-bound page renders fewer frames, each with a fresh pose, and WiVRn reprojection fills the gaps. Lower render resolution (Phase 6.1) cuts the GPU cost itself.
+
+## Backpressure fix (pulled forward from Phase 6)
+
+- The addon keeps the ids of frames sent to the page that haven't been painted yet. A frame counts as painted once a tag with that id or a newer one is read back.
+- While `--max-frames-in-flight` (default 3) are outstanding, new poses are held back.
+- The cap of 3 leaves room for the normal 2-frame pipeline.
+- Backpressure only applies while tagged frames keep arriving (a tag was read in the last 500 ms), so pages that aren't rendering, or can't be tagged, still get every pose.
+- The per-second `page:` line now reports frames held back and the most frames in flight; 0 turns the cap off.

@@ -37,6 +37,9 @@ namespace xr
 	// Debug: while the real views are invalid (headset asleep), send synthetic page views instead of none.
 	void setDebugFakeViews(bool enabled);
 
+	// Page frames that may be sent but not yet painted before new poses are held back (0 = unlimited).
+	void setMaxFramesInFlight(int frames);
+
 	// Queues a vibration (hand 0 left, 1 right; amplitude 0..1) for the OpenXR thread's next frame. Any thread.
 	void applyHaptic(int hand, float amplitude, double durationMs);
 

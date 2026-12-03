@@ -70,6 +70,7 @@ interface Addon
 	stop(): void;
 	getStats(): XrStats;
 	setPipelineLatency(frames: number): void;
+	setMaxFramesInFlight(frames: number): void;
 	setDebugFakeViews(enabled: boolean): void;
 	inspectSurface(handle: Buffer): SurfaceInfo;
 	submitSurface(handle: Buffer, frameCount: number): void;
@@ -101,6 +102,11 @@ const latencyArg = process.argv.find((arg) => arg.startsWith("--pipeline-latency
 // 0 by default: felt best in the headset (Checkpoint 3.3), though frames are shown one OpenXR frame after their
 // views were sent, so 1 would match the display time exactly. Submitting the rendered pose makes either stable.
 const pipelineLatency = latencyArg ? Number(latencyArg.slice("--pipeline-latency=".length)) : 0;
+
+// Poses sent to the page but not yet painted before new ones are held back; 0 = unlimited. 3 leaves room for the
+// normal 2-frame pipeline (frame age 1-2 in healthy runs).
+const inFlightArg = process.argv.find((arg) => arg.startsWith("--max-frames-in-flight="));
+const maxFramesInFlight = inFlightArg ? Number(inFlightArg.slice("--max-frames-in-flight=".length)) : 3;
 
 const contentUrl = resolveUrl(process.argv.find((arg) => arg.startsWith("--url="))?.slice("--url=".length));
 
@@ -232,6 +238,7 @@ app.whenReady().then(() =>
 		}
 
 		addon.setPipelineLatency(pipelineLatency);
+		addon.setMaxFramesInFlight(maxFramesInFlight);
 		if (process.argv.includes("--debug-fake-views"))
 		{
 			addon.setDebugFakeViews(true);
@@ -239,6 +246,7 @@ app.whenReady().then(() =>
 		}
 
 		log(`pipeline latency ${pipelineLatency} display periods (page views are predicted this far past each frame's display time; --pipeline-latency=N)`);
+		log(`max frames in flight ${maxFramesInFlight === 0 ? "unlimited" : maxFramesInFlight} (new poses wait while the page is this many frames behind; --max-frames-in-flight=N)`);
 		xrRunning = addon.start(onXrEvent);
 		log(`OpenXR thread ${xrRunning ? "started" : "FAILED to start"}`);
 	}

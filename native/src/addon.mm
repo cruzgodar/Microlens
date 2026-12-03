@@ -139,6 +139,16 @@ static Napi::Value SetDebugFakeViews(const Napi::CallbackInfo& info)
 	return info.Env().Undefined();
 }
 
+static Napi::Value SetMaxFramesInFlight(const Napi::CallbackInfo& info)
+{
+	if (info.Length() > 0 && info[0].IsNumber())
+	{
+		xr::setMaxFramesInFlight(info[0].As<Napi::Number>().Int32Value());
+	}
+
+	return info.Env().Undefined();
+}
+
 // applyHaptic(hand: 0 | 1, amplitude: 0..1, durationMs)
 static Napi::Value ApplyHaptic(const Napi::CallbackInfo& info)
 {
@@ -271,6 +281,7 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("getStats", Napi::Function::New(env, GetStats));
 	exports.Set("setPipelineLatency", Napi::Function::New(env, SetPipelineLatency));
 	exports.Set("setDebugFakeViews", Napi::Function::New(env, SetDebugFakeViews));
+	exports.Set("setMaxFramesInFlight", Napi::Function::New(env, SetMaxFramesInFlight));
 	exports.Set("applyHaptic", Napi::Function::New(env, ApplyHaptic));
 	exports.Set("inspectSurface", Napi::Function::New(env, InspectSurface));
 	exports.Set("submitSurface", Napi::Function::New(env, SubmitSurface));

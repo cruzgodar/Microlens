@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -67,6 +68,10 @@ namespace
 		bool sessionInfoSent = false;
 		uint64_t frameId = 0;
 		std::vector<SentPose> sentPoses = std::vector<SentPose>(sentPoseCount);
+		// Backpressure: ids sent to the page that it hasn't painted yet (by the newest frame id tag read back).
+		std::deque<uint64_t> inFlight;
+		uint64_t lastPaintedId = 0;
+		Clock::time_point lastTagAt {};
 		PFN_xrConvertTimespecTimeToTimeKHR toXrTime = nullptr;
 		Clock::time_point lastPoseEmit {};
 		XrSessionState state = XR_SESSION_STATE_UNKNOWN;
@@ -87,6 +92,8 @@ namespace
 		uint64_t pushCountAtStart = 0;
 		uint64_t pageFramesSent = 0;    // view messages sent to the page
 		uint64_t pageFramesInvalid = 0; // ...skipped because the views weren't valid
+		uint64_t pageFramesHeld = 0;    // ...held back because the page was too many frames behind
+		size_t inFlightMax = 0;
 		uint64_t tagMatched = 0;        // page frames submitted with the pose they were rendered from
 		uint64_t tagAgeSum = 0;         // sum over matched frames of (submit frame id - rendered frame id)
 		uint64_t tagAgeMax = 0;
@@ -106,6 +113,10 @@ namespace
 	std::atomic<bool> g_stopRequested { false };
 	std::atomic<double> g_latencyFrames { 0.0 }; // page views are predicted this many display periods ahead
 	std::atomic<bool> g_fakeViews { false };     // debug: synthetic page views while the real ones are invalid
+	std::atomic<int> g_maxInFlight { 3 };        // page frames sent but not yet painted; 0 = unlimited
+	// Backpressure applies only while tagged frames keep coming back, so pages that don't render or can't be
+	// tagged still get every frame.
+	const auto tagTimeout = std::chrono::milliseconds(500);
 	std::set<std::string> g_loggedOnce; // OpenXR thread only
 
 	struct HapticPulse
@@ -608,6 +619,26 @@ namespace
 	// bits, touched bits, thumbstick x, y] (see HAND_STRIDE in protocol.ts).
 	void emitFrame(Session& s, const XrFrameState& fs, Counters& c)
 	{
+		// A GPU-bound page can't paint every frame. Sending poses faster than it paints only queues GPU work, and
+		// latency grows without bound (Checkpoint 4.1, mandelbulb). Hold them back so it renders fewer, fresh frames.
+		int cap = g_maxInFlight.load();
+		if (cap > 0 && Clock::now() - s.lastTagAt > tagTimeout)
+		{
+			s.inFlight.clear();
+		}
+
+		c.inFlightMax = std::max(c.inFlightMax, s.inFlight.size());
+		if (cap > 0 && s.inFlight.size() >= (size_t)cap)
+		{
+			c.pageFramesHeld++;
+			if (g_loggedOnce.insert("first-held-frame").second)
+			{
+				logf("page is %zu frames behind; holding back new poses until it paints (--max-frames-in-flight=%d)", s.inFlight.size(), cap);
+			}
+
+			return;
+		}
+
 		XrSpace base = s.stageSpace != XR_NULL_HANDLE ? s.stageSpace : s.localSpace;
 		bool stage = base == s.stageSpace;
 		XrTime target = fs.predictedDisplayTime + (XrTime)(g_latencyFrames.load() * (double)fs.predictedDisplayPeriod);
@@ -709,6 +740,11 @@ namespace
 
 		emit("frame", buf);
 		c.pageFramesSent++;
+		s.inFlight.push_back(s.frameId);
+		if (s.inFlight.size() > 64)
+		{
+			s.inFlight.pop_front();
+		}
 	}
 
 	const SentPose* findSentPose(const Session& s, uint64_t id)
@@ -796,7 +832,25 @@ namespace
 			if (havePage)
 			{
 				uint64_t tag = 0;
-				if (!surfaceReadTag(page.surface, tag))
+				bool tagged = surfaceReadTag(page.surface, tag);
+				if (tagged)
+				{
+					// The full id: the newest one at or before now with these low 32 bits.
+					uint64_t full = (s.frameId & ~0xffffffffull) | tag;
+					if (full > s.frameId)
+					{
+						full -= 1ull << 32;
+					}
+
+					s.lastTagAt = Clock::now();
+					s.lastPaintedId = std::max(s.lastPaintedId, full);
+					while (!s.inFlight.empty() && s.inFlight.front() <= s.lastPaintedId)
+					{
+						s.inFlight.pop_front();
+					}
+				}
+
+				if (!tagged)
 				{
 					c.tagUnreadable++;
 					if (g_loggedOnce.insert("tag-unreadable").second)
@@ -988,10 +1042,10 @@ namespace
 
 		if (pushes > c.pushCountAtStart || c.windowPageFrames > 0)
 		{
-			logf("page: %.1f paints/s received, %llu frames submitted with a page surface, %llu reused a stale surface, surface age at submit avg %.1f ms; view messages sent %llu (invalid %llu), latency %.2f periods",
+			logf("page: %.1f paints/s received, %llu frames submitted with a page surface, %llu reused a stale surface, surface age at submit avg %.1f ms; view messages sent %llu (invalid %llu, held back %llu, in flight max %zu), latency %.2f periods",
 				(pushes - c.pushCountAtStart) / elapsed, (unsigned long long)c.windowPageFrames, (unsigned long long)c.windowStale,
 				c.windowPageFrames > 0 ? c.windowAgeMs / c.windowPageFrames : 0.0, (unsigned long long)c.pageFramesSent,
-				(unsigned long long)c.pageFramesInvalid, g_latencyFrames.load());
+				(unsigned long long)c.pageFramesInvalid, (unsigned long long)c.pageFramesHeld, c.inFlightMax, g_latencyFrames.load());
 		}
 
 		if (c.handActive[0] + c.handActive[1] > 0)
@@ -1183,6 +1237,11 @@ namespace xr
 	void setDebugFakeViews(bool enabled)
 	{
 		g_fakeViews = enabled;
+	}
+
+	void setMaxFramesInFlight(int frames)
+	{
+		g_maxInFlight = frames;
 	}
 
 	void applyHaptic(int hand, float amplitude, double durationMs)

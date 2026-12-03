@@ -574,7 +574,7 @@ setInterval(() =>
 			problems.push(`${drawsOutside} GL draws outside XR callbacks`);
 		}
 
-		log(`XR frames: ${(frames * 1000 / (now - windowStart)).toFixed(1)}/s from headset poses, views ${aheadSum / frames >= 0 ? "" : "-"}${Math.abs(aheadSum / frames).toFixed(1)} ms ahead on arrival, page frame callbacks avg ${(runMsSum / frames).toFixed(2)} ms, OpenXR frames missed ${skippedIds}${problems.length ? "; WARNING: " + problems.join("; ") : ""}`);
+		log(`XR frames: ${(frames * 1000 / (now - windowStart)).toFixed(1)}/s from headset poses, views ${aheadSum / frames >= 0 ? "" : "-"}${Math.abs(aheadSum / frames).toFixed(1)} ms ahead on arrival, page frame callbacks avg ${(runMsSum / frames).toFixed(2)} ms, frame ids skipped (held back or missed) ${skippedIds}${problems.length ? "; WARNING: " + problems.join("; ") : ""}`);
 	}
 
 	frames = 0;
