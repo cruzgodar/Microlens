@@ -161,3 +161,13 @@ Passing it on the command line still works for VR-only sessions.
   again (every 3 s, up to 5 times per session), logged. The reset now sets the second value 20 ms after the first.
   Tested by disabling the after-input restore: stuck at 59/s, reset after 2 s, then 72/s.
 - The paint log line now lists input by type (mouseMove, mouseDown, keyDown, ...) to pin down the trigger.
+
+## Round 6 check (run-20261203-140040, 120 Hz, scale 1.5, WiVRn 100%): "doing 120, no jitter"
+
+- 120 paints/s most of the time; WiVRn encoded 120.0 fps with 0–3 repeated frames per 10 s.
+- One stretch (14:01:02–14:01:36, no input) dropped to 60–90 paints/s with pose to paint 20–28 ms and paint gaps up
+  to 40 ms: the mandelbulb GPU-bound up close at 3096x3243 per eye, not the input cap (steady 60, ~11 ms, gaps ~20
+  ms). WiVRn repeated 34 frames in that 10 s. The stuck-at-60 reset fired twice there to no effect; it now also
+  requires paint gaps under 25 ms.
+- Input arrived only before Enter VR this time (mouseMove, mouseDown, mouseUp, mouseEnter), so the stuck case
+  didn't come up.

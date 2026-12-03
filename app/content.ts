@@ -442,8 +442,9 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 			const rate = stats.paints / elapsed;
 			const types = Object.entries(stats.inputTypes).map(([type, n]) => `${type} ${n}`).join(", ");
 			log(`paint: ${rate.toFixed(1)}/s, codedSize ${size}, ${info.pixelFormat}, frameCount gaps ${stats.frameGaps}, full-frame dirty ${stats.dirtyFull}/${stats.paints}, submit ${(stats.submitMs / Math.max(1, stats.paints)).toFixed(2)} ms, show ${(stats.showMs / Math.max(1, stats.paints)).toFixed(2)} ms, max gap ${stats.gapMax.toFixed(0)} ms${stats.inputs ? `, input ${(stats.inputs / elapsed).toFixed(0)}/s (${types})` : ""}`);
-			// Stuck at 60 in VR with no input: set the frame rate again, every 3 s, up to 5 times per session.
-			if (xrStarted && frameRate > 66 && Math.abs(rate - 60) < 2.5 && stats.inputs === 0 && Date.now() - lastResetAt > 3000 && stuckResets < 5)
+			// Stuck at 60 in VR with no input: set the frame rate again, every 3 s, up to 5 times per session. The cap
+			// paints steadily (gaps under ~22 ms); a GPU-bound page near 60/s has uneven gaps of 30 ms and more.
+			if (xrStarted && frameRate > 66 && Math.abs(rate - 60) < 2.5 && stats.gapMax < 25 && stats.inputs === 0 && Date.now() - lastResetAt > 3000 && stuckResets < 5)
 			{
 				stuckResets++;
 				log(`page paints ${rate.toFixed(1)}/s at frame rate ${frameRate} with no input (Chromium's 60 fps input cap?); setting its frame rate again (${stuckResets} of 5)`);
