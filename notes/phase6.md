@@ -98,3 +98,14 @@ Passing it on the command line still works for VR-only sessions.
   painted 120. Reproduced by sending 30 mouse events before auto Enter VR: 60 paints/s, 60 stale frames/s.
 - Fix: the existing setFrameRate(n - 1), setFrameRate(n) reset now runs 100 ms after any input event and when the
   page's XR session starts or ends. Same repro: 120 paints/s, 0 stale.
+
+## Round 3 (2026-12-03): "definitely smoother, but the jitter is still present"
+
+- Log (run-20261203-114925): 120 paints/s, 0 stale, frame age 2.00 in steady seconds; stretches of age 3–4 with
+  slower paints (likely near the fractal). So the delivery pipeline is clean most of the time.
+- Mandelbulb's dynamic world scale (raymarchApplet.js, worldScale = distance / 1.25 m, pivoting about the head) is not an
+  amplifier: 1 mm of head error rescales the scene by 1 mm / 1.25 m, which moves a surface at 1.25 m by ~1 mm.
+- New log line `head prediction:` each second: the sent left-eye pose against the pose WiVRn reports for the same
+  display time once it has passed (error avg/max, its frame-to-frame change, actual head movement per frame,
+  orientation error). Needs the headset worn (synthetic views are skipped). WiVRn predicts ~90 ms ahead, so
+  prediction noise in position, which its reprojection doesn't correct, is the main remaining suspect.

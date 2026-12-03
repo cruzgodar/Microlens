@@ -47,6 +47,8 @@ namespace
 		XrSpace space = XR_NULL_HANDLE;
 		XrView views[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } };
 		std::chrono::steady_clock::time_point sentAt;
+		XrTime target = 0;    // the display time the views were predicted for (0 = synthetic views)
+		bool checked = false; // prediction error measured
 	};
 
 	const size_t sentPoseCount = 16;
@@ -86,6 +88,9 @@ namespace
 		Clock::time_point lastTagAt {};
 		PFN_xrConvertTimespecTimeToTimeKHR toXrTime = nullptr;
 		bool haveRefreshRate = false;
+		uint64_t lastPredId = 0;
+		XrVector3f lastPredErr {};
+		XrVector3f lastActual {};
 		int slowPageSeconds = 0; // consecutive seconds the page painted well below the display rate
 		bool slowPageWarned = false;
 		Clock::time_point lastPoseEmit {};
@@ -128,6 +133,12 @@ namespace
 		uint64_t paintWaits = 0;        // ...that waited for their paint
 		double paintWaitMs = 0;         // ...total time waited
 		uint64_t paintMisses = 0;       // ...whose paint hadn't arrived by the end of the wait
+		// Head prediction: sent views against the views located for the same time once it has passed.
+		uint64_t predN = 0;
+		double predErrSum = 0, predErrMax = 0;       // left eye position error, mm
+		double predStepSum = 0, predStepMax = 0;     // ...change in that error from one frame to the next, mm
+		double predRotSum = 0, predRotMax = 0;       // orientation error, degrees
+		double headMoveSum = 0;                      // actual left eye movement per frame, mm
 	};
 
 	std::mutex g_mutex; // guards g_stats
@@ -748,6 +759,71 @@ namespace
 		}
 	}
 
+	double quatAngleDeg(const XrQuaternionf& a, const XrQuaternionf& b)
+	{
+		double d = std::fabs((double)a.x * b.x + (double)a.y * b.y + (double)a.z * b.z + (double)a.w * b.w);
+		return 2.0 * std::acos(std::min(1.0, d)) * 180.0 / M_PI;
+	}
+
+	// For sent views whose display time has passed, locates the views for that time again (now tracked rather than
+	// predicted) and records how far the prediction was off. Error that changes from frame to frame is jitter
+	// in the page image that WiVRn's rotation-only reprojection can't remove from the position part.
+	void measurePrediction(Session& s, Counters& c)
+	{
+		XrTime now = xrNow(s);
+		if (now == 0)
+		{
+			return;
+		}
+
+		for (uint64_t id = s.frameId > sentPoseCount ? s.frameId - sentPoseCount + 1 : 1; id <= s.frameId; id++)
+		{
+			SentPose& p = s.sentPoses[id % sentPoseCount];
+			if (p.id != id || p.checked || p.target == 0 || p.target > now - 5000000)
+			{
+				continue;
+			}
+
+			p.checked = true;
+			XrViewLocateInfo li { XR_TYPE_VIEW_LOCATE_INFO };
+			li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+			li.displayTime = p.target;
+			li.space = p.space;
+			XrViewState vs { XR_TYPE_VIEW_STATE };
+			XrView views[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } };
+			uint32_t n = 0;
+			if (!check(xrLocateViews(s.session, &li, &vs, 2, &n, views), "xrLocateViews(prediction check)", true) || n != 2
+				|| !(vs.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT))
+			{
+				continue;
+			}
+
+			const XrVector3f& a = p.views[0].pose.position;
+			const XrVector3f& b = views[0].pose.position;
+			XrVector3f err { a.x - b.x, a.y - b.y, a.z - b.z };
+			double errMm = 1000.0 * std::sqrt(err.x * err.x + err.y * err.y + err.z * err.z);
+			double rot = quatAngleDeg(p.views[0].pose.orientation, views[0].pose.orientation);
+			c.predN++;
+			c.predErrSum += errMm;
+			c.predErrMax = std::max(c.predErrMax, errMm);
+			c.predRotSum += rot;
+			c.predRotMax = std::max(c.predRotMax, rot);
+			if (s.lastPredId + 1 == id)
+			{
+				XrVector3f d { err.x - s.lastPredErr.x, err.y - s.lastPredErr.y, err.z - s.lastPredErr.z };
+				double stepMm = 1000.0 * std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+				c.predStepSum += stepMm;
+				c.predStepMax = std::max(c.predStepMax, stepMm);
+				XrVector3f m { b.x - s.lastActual.x, b.y - s.lastActual.y, b.z - s.lastActual.z };
+				c.headMoveSum += 1000.0 * std::sqrt(m.x * m.x + m.y * m.y + m.z * m.z);
+			}
+
+			s.lastPredId = id;
+			s.lastPredErr = err;
+			s.lastActual = b;
+		}
+	}
+
 	void emitFrame(Session& s, const XrFrameState& fs, Counters& c)
 	{
 		// The newest paint's tag was read when it arrived, so a frame painted since the last acquire counts already.
@@ -788,6 +864,7 @@ namespace
 		XrViewState vs { XR_TYPE_VIEW_STATE };
 		XrView views[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } };
 		uint32_t n = 0;
+		bool fakeViews = false;
 		if (!check(xrLocateViews(s.session, &li, &vs, 2, &n, views), "xrLocateViews(page)", true) || n != 2
 			|| !(vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT))
 		{
@@ -796,6 +873,8 @@ namespace
 			{
 				return;
 			}
+
+			fakeViews = true;
 
 			// Debug: a head 1.6 m above the base origin (eye height in LOCAL is 0), looking down -Z, 63 mm IPD.
 			for (int i = 0; i < 2; i++)
@@ -876,6 +955,8 @@ namespace
 		sent.views[0] = views[0];
 		sent.views[1] = views[1];
 		sent.sentAt = Clock::now();
+		sent.target = fakeViews ? 0 : target;
+		sent.checked = false;
 
 		emit("frame", buf);
 		c.pageFramesSent++;
@@ -964,6 +1045,7 @@ namespace
 		if (fs.shouldRender)
 		{
 			emitFrame(s, fs, c);
+			measurePrediction(s, c);
 		}
 
 		XrCompositionLayerProjectionView projViews[2] = { { XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW },
@@ -1306,6 +1388,14 @@ namespace
 			s.slowPageWarned = true;
 			logf("WARNING: the page paints %.0f/s at %.0f Hz, so about %.0f frames/s repeat (a small jump each when moving). Lower --resolution-scale or --refresh-rate until it keeps up.",
 				paintRate, displayRate, displayRate - paintRate);
+		}
+
+		if (c.predN > 0)
+		{
+			uint64_t steps = c.predN > 1 ? c.predN - 1 : 1;
+			logf("head prediction: left eye position off by avg %.1f mm, max %.1f mm; that error changes by avg %.2f mm, max %.2f mm from frame to frame (head moves avg %.2f mm per frame); orientation off by avg %.2f, max %.2f deg (%llu frames)",
+				c.predErrSum / c.predN, c.predErrMax, c.predStepSum / steps, c.predStepMax, c.headMoveSum / steps,
+				c.predRotSum / c.predN, c.predRotMax, (unsigned long long)c.predN);
 		}
 
 		int pacing = g_pacing.load();
