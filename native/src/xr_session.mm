@@ -72,6 +72,7 @@ namespace
 		bool floorFromStage = false;
 		bool sessionInfoSent = false;
 		double announcedHz = 0; // refresh rate last told to JS
+		double swapchainScale = 1; // swapchain size over the recommended size, after the limits below
 		int rateMismatch = 0;   // consecutive frames whose period disagrees with announcedHz
 		bool lastFreshBlack = false;
 		MTLSize pageEyeSize = MTLSizeMake(0, 0, 0); // per-eye size of the last page frame copied
@@ -404,12 +405,22 @@ namespace
 			return false;
 		}
 
+		// Chromium scales a WebGL drawing buffer over about 2^25 px down, which scrambles the frame id tags, so the
+		// page's side-by-side canvas (both eyes) must stay under it.
+		double requested = g_swapchainScale.load();
+		double area = 2.0 * views[0].recommendedImageRectWidth * views[0].recommendedImageRectHeight;
+		double scale = std::max(1.0, std::min(requested, std::sqrt(0.99 * 33554432.0 / std::max(1.0, area))));
+		if (scale < requested)
+		{
+			logf("resolution scale %.2f lowered to %.2f: the page canvas would exceed Chromium's WebGL size limit", requested, scale);
+		}
+
+		s.swapchainScale = scale;
 		for (int i = 0; i < 2; i++)
 		{
 			Eye& eye = s.eyes[i];
 			eye.recommendedWidth = (int32_t)views[i].recommendedImageRectWidth;
 			eye.recommendedHeight = (int32_t)views[i].recommendedImageRectHeight;
-			double scale = g_swapchainScale.load();
 			eye.width = std::min((int32_t)views[i].maxImageRectWidth, (int32_t)std::ceil(eye.recommendedWidth * scale));
 			eye.height = std::min((int32_t)views[i].maxImageRectHeight, (int32_t)std::ceil(eye.recommendedHeight * scale));
 			logf("view %d: recommended %ux%u, max %ux%u, samples %u; swapchain %dx%d (scale %.2f)", i, views[i].recommendedImageRectWidth,
@@ -998,8 +1009,9 @@ namespace
 		{
 			s.sessionInfoSent = true;
 			double hz = 1e9 / (double)fs.predictedDisplayPeriod;
-			char buf[160];
-			snprintf(buf, sizeof(buf), "{\"eyeWidth\":%d,\"eyeHeight\":%d,\"refreshHz\":%.3f}", s.eyes[0].recommendedWidth, s.eyes[0].recommendedHeight, hz);
+			char buf[200];
+			snprintf(buf, sizeof(buf), "{\"eyeWidth\":%d,\"eyeHeight\":%d,\"refreshHz\":%.3f,\"maxRenderScale\":%.4f}", s.eyes[0].recommendedWidth,
+				s.eyes[0].recommendedHeight, hz, s.swapchainScale);
 			logf("display period %.3f ms (%.2f Hz)", fs.predictedDisplayPeriod / 1e6, hz);
 			s.announcedHz = hz;
 			emit("session", buf);

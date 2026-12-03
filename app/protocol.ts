@@ -9,6 +9,8 @@ export interface SessionInfo
 	eyeWidth: number;
 	eyeHeight: number;
 	refreshHz: number;
+	// Largest render scale the swapchains allow (set when they were made larger than recommended).
+	maxRenderScale?: number;
 }
 
 export const Channels = {

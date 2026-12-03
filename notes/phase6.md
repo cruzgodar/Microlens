@@ -139,3 +139,25 @@ Passing it on the command line still works for VR-only sessions.
     repeated frames/s at 120 Hz.
 - So the fix is on WiVRn's side: a smaller stream (more foveation) and a lower bitrate, at 90 or 120 Hz. No WiVRn
   config.json exists (~/.config/wivrn); the settings are the dashboard's and the headset app's.
+
+## Round 6 (2026-12-03): WiVRn render resolution 150% → 100%: no jitter, but pixelated
+
+- At 100% WiVRn recommends 2064x2162 per eye (about the panel's pixel count) and streams 1472x1536 per eye; encode
+  p50 3.3 ms instead of 12. Pixelated because the lens warp stretches the center over more panel pixels than it
+  renders, the image is resampled several times on the way, and the raymarched page has no antialiasing.
+- Tidepool `--resolution-scale=1.5` with WiVRn at 100%: "perfectly sharp with no jitter". WiVRn sizes its stream
+  when the headset connects, so supersampling in the page doesn't raise its encode cost. **Now the default.**
+- The swapchain scale is now capped so the page's side-by-side canvas stays under Chromium's 2^25 px WebGL limit
+  (at WiVRn's 150%, 3096x3243 per eye, 1.5 becomes 1.29), logged when lowered; the page gets the capped value.
+
+## Round 6: page stuck at 60 paints/s in VR
+
+- run-20261203-134259 (120 Hz) and the 72 Hz runs: exactly 60 paints/s for the whole session, half the frames
+  repeated at 120 Hz. In each, mouse input arrived in the second after Enter VR (31–99 events/s), then stopped; the
+  restore 100 ms after the last input didn't help. In the good runs input came only before Enter VR.
+- Not reproduced in bench runs (72 Hz, headset not worn, window inactive): mouse moves after Enter VR, fast moves
+  from the moment the session starts, a focused click, a mouseDown without mouseUp. All recover to 72.
+- Fix: in VR, a page painting 60 ± 2.5/s at a frame rate over 66 with no input that second gets its frame rate set
+  again (every 3 s, up to 5 times per session), logged. The reset now sets the second value 20 ms after the first.
+  Tested by disabling the after-input restore: stuck at 59/s, reset after 2 s, then 72/s.
+- The paint log line now lists input by type (mouseMove, mouseDown, keyDown, ...) to pin down the trigger.

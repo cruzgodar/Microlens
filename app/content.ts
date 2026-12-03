@@ -65,7 +65,7 @@ interface PaintWindow
 {
 	start: number;
 	inputs: number;
-	wheels: number;
+	inputTypes: Record<string, number>;
 	submitMs: number;
 	showMs: number;
 	gapMax: number;
@@ -229,6 +229,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		awaitingBrowsePaint = !xrStarted;
 		probeAt = xrStarted ? Date.now() + 1500 : 0;
 		log(`page WebXR session ${message.state} (${message.detail})`);
+		stuckResets = 0;
 		// In case input before Enter VR left the page at 60 fps (see scheduleFrameRateRestore).
 		scheduleFrameRateRestore();
 		onXrState(xrStarted);
@@ -273,16 +274,31 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 	// Any input event (mouse moves and clicks as well as the wheel) leaves the offscreen page painting at 60 fps until
 	// the frame rate is set again (Electron 45; getFrameRate still reads back the old value). Setting it to another
 	// value and back restores it once the input stops. During the input itself it stays near 60.
+	// Now and then the cap outlasts that (in VR after input right after Enter VR; not reproduced in tests), so in VR a
+	// page painting 60/s with no input gets its frame rate set again too.
 	let restoreTimer: NodeJS.Timeout | undefined;
+	let lastResetAt = 0;
+	let stuckResets = 0;
+
+	function resetFrameRate(): void
+	{
+		lastResetAt = Date.now();
+		win.webContents.setFrameRate(frameRate - 1);
+		// A frame later, so Chromium sees the change rather than two settings at once.
+		setTimeout(() => win.webContents.setFrameRate(frameRate), 20);
+	}
 
 	function scheduleFrameRateRestore(): void
 	{
 		clearTimeout(restoreTimer);
-		restoreTimer = setTimeout(() =>
-		{
-			win.webContents.setFrameRate(frameRate - 1);
-			win.webContents.setFrameRate(frameRate);
-		}, 100);
+		restoreTimer = setTimeout(resetFrameRate, 100);
+	}
+
+	function countInput(type: string): void
+	{
+		stats.inputs++;
+		stats.inputTypes[type] = (stats.inputTypes[type] ?? 0) + 1;
+		scheduleFrameRateRestore();
 	}
 
 	let awaitingBrowsePaint = false;
@@ -290,7 +306,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 	let popupLogged = false;
 	let verifyNextFrame = false;
 	let lastSize = "";
-	let stats: PaintWindow = { start: Date.now(), inputs: 0, wheels: 0, submitMs: 0, showMs: 0, gapMax: 0, lastPaint: 0, paints: 0, frameGaps: 0, lastFrameCount: -1, dirtyFull: 0 };
+	let stats: PaintWindow = { start: Date.now(), inputs: 0, inputTypes: {}, submitMs: 0, showMs: 0, gapMax: 0, lastPaint: 0, paints: 0, frameGaps: 0, lastFrameCount: -1, dirtyFull: 0 };
 
 	win.webContents.on("paint", (event, dirty) =>
 	{
@@ -423,8 +439,18 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		const elapsed = (Date.now() - stats.start) / 1000;
 		if (elapsed >= 1)
 		{
-			log(`paint: ${(stats.paints / elapsed).toFixed(1)}/s, codedSize ${size}, ${info.pixelFormat}, frameCount gaps ${stats.frameGaps}, full-frame dirty ${stats.dirtyFull}/${stats.paints}, submit ${(stats.submitMs / Math.max(1, stats.paints)).toFixed(2)} ms, show ${(stats.showMs / Math.max(1, stats.paints)).toFixed(2)} ms, max gap ${stats.gapMax.toFixed(0)} ms${stats.inputs ? `, input ${(stats.inputs / elapsed).toFixed(0)}/s (wheel ${(stats.wheels / elapsed).toFixed(0)}/s)` : ""}`);
-			stats = { start: Date.now(), inputs: 0, wheels: 0, submitMs: 0, showMs: 0, gapMax: 0, lastPaint: stats.lastPaint, paints: 0, frameGaps: 0, lastFrameCount: stats.lastFrameCount, dirtyFull: 0 };
+			const rate = stats.paints / elapsed;
+			const types = Object.entries(stats.inputTypes).map(([type, n]) => `${type} ${n}`).join(", ");
+			log(`paint: ${rate.toFixed(1)}/s, codedSize ${size}, ${info.pixelFormat}, frameCount gaps ${stats.frameGaps}, full-frame dirty ${stats.dirtyFull}/${stats.paints}, submit ${(stats.submitMs / Math.max(1, stats.paints)).toFixed(2)} ms, show ${(stats.showMs / Math.max(1, stats.paints)).toFixed(2)} ms, max gap ${stats.gapMax.toFixed(0)} ms${stats.inputs ? `, input ${(stats.inputs / elapsed).toFixed(0)}/s (${types})` : ""}`);
+			// Stuck at 60 in VR with no input: set the frame rate again, every 3 s, up to 5 times per session.
+			if (xrStarted && frameRate > 66 && Math.abs(rate - 60) < 2.5 && stats.inputs === 0 && Date.now() - lastResetAt > 3000 && stuckResets < 5)
+			{
+				stuckResets++;
+				log(`page paints ${rate.toFixed(1)}/s at frame rate ${frameRate} with no input (Chromium's 60 fps input cap?); setting its frame rate again (${stuckResets} of 5)`);
+				resetFrameRate();
+			}
+
+			stats = { start: Date.now(), inputs: 0, inputTypes: {}, submitMs: 0, showMs: 0, gapMax: 0, lastPaint: stats.lastPaint, paints: 0, frameGaps: 0, lastFrameCount: stats.lastFrameCount, dirtyFull: 0 };
 		}
 	});
 
@@ -619,8 +645,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 				win.webContents.focus();
 			}
 
-			stats.inputs++;
-			scheduleFrameRateRestore();
+			countInput(event.type);
 			// Points to the hidden window's pixels.
 			const s = browse.scale;
 			if (event.x !== undefined && event.y !== undefined)
@@ -631,7 +656,6 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 
 			if (event.type === "mouseWheel")
 			{
-				stats.wheels++;
 				const wheel: Electron.MouseWheelInputEvent = {
 					type: "mouseWheel",
 					x: event.x ?? 0,

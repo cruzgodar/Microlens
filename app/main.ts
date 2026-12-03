@@ -193,9 +193,10 @@ const paintWaitMs = paintWaitArg ? Math.max(0, Number(paintWaitArg.slice("--pain
 
 // Render resolution relative to the runtime's recommended size, on top of the page's own framebufferScaleFactor
 // (WILSON's "VR Quality" slider). Above 1 supersamples: the swapchains are made that much larger. The product is
-// clamped to 0.1..max(1, this); 2 is the runtime's maximum on Quest 3.
+// clamped to 0.1..max(1, this); 2 is the runtime's maximum on Quest 3. The default 1.5 keeps a raymarched page sharp
+// at WiVRn's 100% render resolution; it's lowered when the canvas would exceed Chromium's WebGL size limit.
 const scaleArg = process.argv.find((arg) => arg.startsWith("--resolution-scale="));
-const renderScale = Math.min(2, Math.max(0.1, scaleArg ? Number(scaleArg.slice("--resolution-scale=".length)) || 1 : 1));
+const renderScale = Math.min(2, Math.max(0.1, scaleArg ? Number(scaleArg.slice("--resolution-scale=".length)) || 1.5 : 1.5));
 // Headset refresh rate to request (the nearest one it offers); 0 leaves it to the headset.
 const refreshArg = process.argv.find((arg) => arg.startsWith("--refresh-rate="));
 const refreshRate = refreshArg ? Math.max(0, Number(refreshArg.slice("--refresh-rate=".length)) || 0) : 0;
@@ -325,7 +326,7 @@ function openContent(session: SessionInfo): void
 		session,
 		sink: addon,
 		autoEnter,
-		renderScale,
+		renderScale: Math.min(renderScale, Math.max(1, session.maxRenderScale ?? renderScale)),
 		browse: browseSize(),
 		onXrState(active)
 		{
