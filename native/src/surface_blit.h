@@ -48,6 +48,20 @@ bool surfaceLatestTag(uint64_t& tag);
 // Releases every retained surface.
 void surfaceReset();
 
+// Preview for the shell: the newest pushed surface downscaled (nearest pixel) to at most maxWidth wide, as BGRA
+// rows in out. Returns false if nothing has been pushed or nothing new since lastPush (in which case out is left
+// alone). Any thread.
+struct SurfacePreview
+{
+	size_t width = 0;
+	size_t height = 0;
+	size_t sourceWidth = 0;
+	size_t sourceHeight = 0;
+	uint64_t push = 0;
+	std::vector<uint8_t> pixels;
+};
+bool surfacePreview(size_t maxWidth, uint64_t lastPush, SurfacePreview& out);
+
 // Copies the left half of surface into left and the right half into right, at each image's top-left corner. The
 // page may render below the swapchain size (resolution scale); copied gets the per-eye size copied, for imageRect.
 // The surface is wrapped with the swapchain's pixel format (same bytes, BGRA vs BGRA_sRGB label) so the blit copies

@@ -4,6 +4,7 @@ import { BrowserWindow, ipcMain, MessageChannelMain, MessagePortMain, OffscreenS
 import path from "node:path";
 import { log } from "./log";
 import { Channels, HapticMessage, PortMessage, PROTOCOL_VERSION, ResizeMessage, SessionInfo, SessionInfoReply, XrStateMessage } from "./protocol";
+import type { ShellInputEvent } from "./shell-protocol";
 
 export type { SessionInfo } from "./protocol";
 
@@ -27,8 +28,10 @@ export interface SurfaceSink
 	applyHaptic(hand: number, amplitude: number, durationMs: number): void;
 }
 
-// If Electron won't give us the full side-by-side size, fall back to this fraction of the per-eye size.
-const fallbackScale = 0.7;
+// Outside VR the page is laid out at an ordinary browser size, so its own UI is usable from the shell's preview.
+// While in VR the window takes the page's render size (2 x eye width by eye height; see applyRenderSize).
+export const browseWidth = 1280;
+export const browseHeight = 800;
 
 interface PaintWindow
 {
@@ -104,6 +107,8 @@ export interface ContentOptions
 	sink: SurfaceSink;
 	autoEnter: boolean;
 	renderScale: number;
+	// The page's WebXR session started (true) or ended (false), including by navigating away.
+	onXrState(active: boolean): void;
 }
 
 export interface ContentWindow
@@ -113,12 +118,20 @@ export interface ContentWindow
 	sendFrame(json: string): void;
 	// The headset's refresh rate changed: repaint at the new rate.
 	setRefreshRate(hz: number): void;
+	navigate(url: string): void;
+	reload(): void;
+	// Clicks the page's Enter VR control (a few attempts while the page finishes loading).
+	enterVr(): void;
+	exitVr(): void;
+	setAutoEnter(enabled: boolean): void;
+	sendInput(event: ShellInputEvent): void;
+	url(): string;
 }
 
-export function createContentWindow({ url, session, sink, autoEnter, renderScale }: ContentOptions): ContentWindow
+export function createContentWindow({ url, session, sink, autoEnter, renderScale, onXrState }: ContentOptions): ContentWindow
 {
-	let width = session.eyeWidth * 2;
-	let height = session.eyeHeight;
+	const width = browseWidth;
+	const height = browseHeight;
 	const frameRate = Math.round(session.refreshHz);
 
 	const win = new BrowserWindow({
@@ -166,13 +179,14 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 		xrStarted = message.state === "started";
 		probeAt = xrStarted ? Date.now() + 1500 : 0;
 		log(`page WebXR session ${message.state} (${message.detail})`);
+		onXrState(xrStarted);
 	});
 
 	ipcMain.on(Channels.resize, (_event, message: ResizeMessage) =>
 	{
 		logFirstMessage(Channels.resize);
-		win.setContentSize(message.width, message.height);
-		log(`content window resized to ${message.width}x${message.height} for the page's render size, got ${win.getContentSize().join("x")}`);
+		resize(message.width > 0 ? message.width : browseWidth, message.height > 0 ? message.height : browseHeight,
+			message.width > 0 ? "the page's render size" : "browsing");
 	});
 
 	ipcMain.on(Channels.haptic, (_event, message: HapticMessage) =>
@@ -181,7 +195,25 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 		sink.applyHaptic(message.hand === "left" ? 0 : 1, message.intensity, message.durationMs);
 	});
 
-	log(`content window requested ${width}x${height} (2 x ${session.eyeWidth}x${session.eyeHeight}), got content size ${win.getContentSize().join("x")}`);
+	log(`content window requested ${width}x${height} (browsing size; ${session.eyeWidth * 2}x${session.eyeHeight} in VR), got content size ${win.getContentSize().join("x")}`);
+
+	// Paints at the requested size confirm a resize; Electron could cap very large windows.
+	let expectedSize = `${width}x${height}`;
+	let sizeCheckAt = 0;
+
+	function resize(w: number, h: number, why: string): void
+	{
+		const [cw, ch] = win.getContentSize();
+		if (cw === w && ch === h)
+		{
+			return;
+		}
+
+		win.setContentSize(w, h);
+		expectedSize = `${w}x${h}`;
+		sizeCheckAt = Date.now() + 1000;
+		log(`content window resized to ${w}x${h} for ${why}, got ${win.getContentSize().join("x")}`);
+	}
 
 	win.webContents.setFrameRate(frameRate);
 	log(`content frame rate set to ${frameRate}, reads back ${win.webContents.getFrameRate()}`);
@@ -189,7 +221,6 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 	let firstPaint = true;
 	let verifyNextFrame = false;
 	let lastSize = "";
-	let checkedSize = false;
 	let stats: PaintWindow = { start: Date.now(), paints: 0, frameGaps: 0, lastFrameCount: -1, dirtyFull: 0 };
 
 	win.webContents.on("paint", (event, dirty) =>
@@ -235,15 +266,12 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 				lastSize = size;
 			}
 
-			if (!checkedSize && info.widgetType === "frame")
+			if (sizeCheckAt && Date.now() >= sizeCheckAt && info.widgetType === "frame")
 			{
-				checkedSize = true;
-				if (info.codedSize.width < width || info.codedSize.height < height)
+				sizeCheckAt = 0;
+				if (size !== expectedSize)
 				{
-					width = Math.round(session.eyeWidth * fallbackScale) * 2;
-					height = Math.round(session.eyeHeight * fallbackScale);
-					log(`Electron capped the window at ${size} (asked ${win.getContentSize().join("x")}); falling back to ${fallbackScale * 100}%: ${width}x${height}`);
-					win.setContentSize(width, height);
+					log(`WARNING: paints are ${size}, but the window was resized to ${expectedSize}`);
 				}
 			}
 
@@ -313,18 +341,38 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 		log(`page failed to load: ${failedUrl}: ${description} (${code})`);
 	});
 
+	// A new document has no WebXR session; lay it out at the browsing size again.
+	win.webContents.on("did-start-navigation", (details) =>
+	{
+		if (!details.isMainFrame || details.isSameDocument)
+		{
+			return;
+		}
+
+		enterGeneration++;
+		if (xrStarted)
+		{
+			xrStarted = false;
+			log("page navigated away during its WebXR session");
+			onXrState(false);
+		}
+
+		resize(browseWidth, browseHeight, "browsing");
+	});
+
 	win.webContents.on("did-finish-load", () =>
 	{
 		log(`page loaded: ${win.webContents.getURL()}`);
 		if (autoEnter)
 		{
-			tryEnterVr(1);
+			tryEnterVr(1, autoEnterAttempts, enterGeneration);
 		}
 
 		win.webContents.executeJavaScript("[window.innerWidth, window.innerHeight, window.devicePixelRatio]")
 			.then(([w, h, dpr]: [number, number, number]) =>
 			{
-				log(`page viewport ${w}x${h} CSS px, devicePixelRatio ${dpr}${dpr === 1 && w === width && h === height ? " (CSS px = device px)" : " (MISMATCH with the window)"}`);
+				const [cw, ch] = win.getContentSize();
+				log(`page viewport ${w}x${h} CSS px, devicePixelRatio ${dpr}${dpr === 1 && w === cw && h === ch ? " (CSS px = device px)" : " (MISMATCH with the window)"}`);
 			})
 			.catch((error: unknown) => log(`page viewport query failed: ${String(error)}`));
 	});
@@ -334,11 +382,14 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 		log(`page renderer gone: ${details.reason} (exit code ${details.exitCode})`);
 	});
 
-	function tryEnterVr(attempt: number): void
+	// Bumped by each navigation and each manual Enter VR, so a stale retry loop stops.
+	let enterGeneration = 0;
+
+	function tryEnterVr(attempt: number, attempts: number, generation: number, delayMs = 1000): void
 	{
 		setTimeout(() =>
 		{
-			if (xrStarted || win.isDestroyed())
+			if (xrStarted || win.isDestroyed() || generation !== enterGeneration)
 			{
 				return;
 			}
@@ -348,28 +399,29 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 				{
 					if (clicked)
 					{
-						log(`auto Enter VR (attempt ${attempt}): clicked ${clicked}`);
+						log(`Enter VR (attempt ${attempt}): clicked ${clicked}`);
 					}
 
-					if (attempt < autoEnterAttempts)
+					if (attempt < attempts)
 					{
-						tryEnterVr(attempt + 1);
+						tryEnterVr(attempt + 1, attempts, generation);
 					}
 
 					else if (!xrStarted)
 					{
-						log(`auto Enter VR: no session after ${autoEnterAttempts} attempts${clicked ? "" : " (no Enter VR control found)"}`);
+						log(`Enter VR: no session after ${attempts} attempts${clicked ? "" : " (no Enter VR control found)"}`);
 						win.webContents.executeJavaScript(xrCandidatesScript)
 							.then((candidates: string[]) => log(`XR-looking elements on the page: ${candidates.length ? candidates.join(" | ") : "none"}`))
 							.catch((error: unknown) => log(`listing XR-looking elements failed: ${String(error)}`));
 					}
 				})
 				.catch((error: unknown) => log(`auto Enter VR failed: ${String(error)}`));
-		}, 1000);
+		}, delayMs);
 	}
 
 	log(`loading ${url}`);
 	win.loadURL(url);
+	let currentUrl = url;
 	return {
 		window: win,
 		sendFrame(json: string)
@@ -383,5 +435,40 @@ export function createContentWindow({ url, session, sink, autoEnter, renderScale
 			win.webContents.setFrameRate(Math.round(hz));
 			log(`content frame rate set to ${Math.round(hz)}, reads back ${win.webContents.getFrameRate()}`);
 		},
+		navigate(next: string)
+		{
+			currentUrl = next;
+			log(`loading ${next}`);
+			win.loadURL(next).catch((error: unknown) => log(`loading ${next} failed: ${String(error)}`));
+		},
+		reload()
+		{
+			log(`reloading ${win.webContents.getURL()}`);
+			win.webContents.reload();
+		},
+		enterVr()
+		{
+			enterGeneration++;
+			tryEnterVr(1, 5, enterGeneration, 0);
+		},
+		exitVr()
+		{
+			win.webContents.executeJavaScript("window[Symbol.for('tidepool.exitXR')]?.()")
+				.catch((error: unknown) => log(`Exit VR failed: ${String(error)}`));
+		},
+		setAutoEnter(enabled: boolean)
+		{
+			autoEnter = enabled;
+		},
+		sendInput(event: ShellInputEvent)
+		{
+			if (event.type === "mouseDown")
+			{
+				win.webContents.focus();
+			}
+
+			win.webContents.sendInputEvent(event as Electron.MouseInputEvent | Electron.MouseWheelInputEvent | Electron.KeyboardInputEvent);
+		},
+		url: () => win.webContents.getURL() || currentUrl,
 	};
 }

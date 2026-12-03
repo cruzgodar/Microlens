@@ -120,6 +120,7 @@ namespace
 	std::atomic<bool> g_stopRequested { false };
 	std::atomic<double> g_latencyFrames { 0.0 }; // page views are predicted this many display periods ahead
 	std::atomic<bool> g_fakeViews { false };     // debug: synthetic page views while the real ones are invalid
+	std::atomic<bool> g_pageXr { false };       // the page has a WebXR session (else its surface is a 2D page)
 	std::atomic<int> g_maxInFlight { 2 };        // page frames sent but not yet painted; 0 = unlimited
 	// Backpressure applies only while tagged frames keep coming back, so pages that don't render or can't be
 	// tagged still get every frame.
@@ -952,7 +953,7 @@ namespace
 			}
 
 			// A page frame is submitted with its rendered pose, or with the current one if its tag didn't match.
-			bool usePage = havePage && (rendered != nullptr || valid);
+			bool usePage = havePage && g_pageXr && (rendered != nullptr || valid);
 			if (usePage || valid)
 			{
 				uint32_t index[2] = { 0, 0 };
@@ -1111,6 +1112,22 @@ namespace
 		}
 
 		uint64_t pushes = surfacePushCount();
+		{
+			std::lock_guard<std::mutex> lock(g_mutex);
+			g_stats.refreshHz = s.announcedHz;
+			g_stats.paintsPerSec = (pushes - c.pushCountAtStart) / elapsed;
+			g_stats.staleFrames = c.windowStale;
+			g_stats.heldBack = c.pageFramesHeld;
+			g_stats.untagged = c.tagUnreadable;
+			g_stats.tooOld = c.tagUnmatched;
+			g_stats.frameAgeMean = c.tagMatched > 0 ? (double)c.tagAgeSum / (double)c.tagMatched : 0.0;
+			g_stats.surfaceAgeMs = c.windowPageFrames > 0 ? c.windowAgeMs / c.windowPageFrames : 0.0;
+			g_stats.pageEyeWidth = (int)s.pageEyeSize.width;
+			g_stats.pageEyeHeight = (int)s.pageEyeSize.height;
+			g_stats.leftController = s.input.hands[0].active;
+			g_stats.rightController = s.input.hands[1].active;
+		}
+
 		if (c.windowPageFrames > 0)
 		{
 			logf("pose match: %llu page frames submitted with their rendered pose, frame age mean %.2f max %llu frames; untagged %llu, too old %llu",
@@ -1320,6 +1337,11 @@ namespace xr
 	void setDebugFakeViews(bool enabled)
 	{
 		g_fakeViews = enabled;
+	}
+
+	void setPageXrActive(bool active)
+	{
+		g_pageXr = active;
 	}
 
 	void setMaxFramesInFlight(int frames)

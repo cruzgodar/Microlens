@@ -10,10 +10,12 @@
 		"build:main": "esbuild app/main.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --outfile=dist/main.js",
 		"build:page": "esbuild app/xr-page.ts --bundle --format=iife --platform=browser --target=chrome130 --outfile=dist/xr-page.txt",
 		"build:preload": "esbuild app/preload-xr.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --loader:.txt=text --outfile=dist/preload-xr.js",
-		"build:app": "npm run build:main && npm run build:page && npm run build:preload",
+		"build:shell": "esbuild app/shell-ui.ts --bundle --format=iife --platform=browser --target=chrome130 --outfile=dist/shell-ui.js && esbuild app/preload-shell.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --outfile=dist/preload-shell.js",
+		"build:app": "npm run build:main && npm run build:page && npm run build:preload && npm run build:shell",
 		"build": "npm run build:openxr && npm run build:native && npm run build:app",
 		"typecheck": "tsc --noEmit",
-		"start": "electron ."
+		"start": "electron .",
+		"run": "scripts/run.sh"
 	},
 	"devDependencies": {
 		"@types/node": "22.20.7",

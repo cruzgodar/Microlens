@@ -1,10 +1,14 @@
-// Electron main. Runs the addon's OpenXR frame loop until quit, prints the head pose, and once the session reports
-// its eye size, renders the page (--url=..., default test-pages/stereo-colors.html) in a hidden offscreen window.
-import { app } from "electron";
+// Electron main. Opens the shell window, runs the addon's OpenXR frame loop until quit, and once the session reports
+// its eye size, renders the page (--url=..., else the last URL, else test-pages/stereo-colors.html) in a hidden
+// offscreen window. --no-xr skips OpenXR (shell and page only, for working without the headset).
+import { app, nativeImage } from "electron";
+import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { ContentWindow, createContentWindow, SessionInfo, SurfaceInfo } from "./content";
-import { log, logFilePath } from "./log";
+import { log, logFilePath, onLog } from "./log";
+import { createShellWindow, Shell } from "./shell";
+import type { ShellState } from "./shell-protocol";
 
 // Pages are local test content or the user's own dev server; the CSP warning is noise in our logs.
 process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = "true";
@@ -61,6 +65,18 @@ interface XrStats
 	framesDropped: number;
 	state: string;
 	lastError: string;
+	refreshHz: number;
+	paintsPerSec: number;
+	staleFrames: number;
+	heldBack: number;
+	untagged: number;
+	tooOld: number;
+	frameAgeMean: number;
+	surfaceAgeMs: number;
+	pageEyeWidth: number;
+	pageEyeHeight: number;
+	leftController: boolean;
+	rightController: boolean;
 }
 
 interface Addon
@@ -77,6 +93,18 @@ interface Addon
 	verifySurfaceCopy(handle: Buffer): string;
 	probeSurface(handle: Buffer, points: [number, number][]): [number, number, number][];
 	applyHaptic(hand: number, amplitude: number, durationMs: number): void;
+	setPageXrActive(active: boolean): void;
+	previewSurface(maxWidth: number, lastPush: number): Preview | null;
+}
+
+interface Preview
+{
+	width: number;
+	height: number;
+	sourceWidth: number;
+	sourceHeight: number;
+	push: number;
+	pixels: Buffer;
 }
 
 const defaultUrl = pathToFileURL(path.join(__dirname, "..", "test-pages", "stereo-colors.html")).href;
@@ -89,6 +117,12 @@ function resolveUrl(arg: string | undefined): string
 		return defaultUrl;
 	}
 
+	// host:port/... (as typed in the shell) is http, not a URL scheme.
+	if (/^(localhost|[\d.]+|[\w-]+(\.[\w-]+)+)(:\d+)?(\/|$)/i.test(arg))
+	{
+		return `http://${arg}`;
+	}
+
 	if (/^[a-z][a-z0-9+.-]*:/i.test(arg))
 	{
 		return arg;
@@ -98,10 +132,50 @@ function resolveUrl(arg: string | undefined): string
 	return pathToFileURL(path.resolve(file)).href + (query ? `?${query}` : "");
 }
 
+// Last URL and recent URLs, kept between runs.
+interface SavedState
+{
+	lastUrl?: string;
+	recentUrls?: string[];
+}
+
+const statePath = path.join(app.getPath("userData"), "tidepool-state.json");
+
+function loadState(): SavedState
+{
+	try
+	{
+		return JSON.parse(fs.readFileSync(statePath, "utf8")) as SavedState;
+	}
+
+	catch
+	{
+		return {};
+	}
+}
+
+const saved = loadState();
+
+function rememberUrl(url: string): void
+{
+	saved.lastUrl = url;
+	saved.recentUrls = [url, ...(saved.recentUrls ?? []).filter((u) => u !== url)].slice(0, 20);
+	try
+	{
+		fs.mkdirSync(path.dirname(statePath), { recursive: true });
+		fs.writeFileSync(statePath, JSON.stringify(saved, null, "\t"));
+	}
+
+	catch (error)
+	{
+		log(`saving ${statePath} failed: ${String(error)}`);
+	}
+}
+
 const latencyArg = process.argv.find((arg) => arg.startsWith("--pipeline-latency="));
 // 0 by default: felt best in the headset (Checkpoint 3.3), though frames are shown one OpenXR frame after their
 // views were sent, so 1 would match the display time exactly. Submitting the rendered pose makes either stable.
-const pipelineLatency = latencyArg ? Number(latencyArg.slice("--pipeline-latency=".length)) : 0;
+let pipelineLatency = latencyArg ? Number(latencyArg.slice("--pipeline-latency=".length)) : 0;
 
 // Poses sent to the page but not yet painted before new ones are held back; 0 = unlimited. Paints are counted as
 // they arrive, so 2 covers the normal pipeline (one frame rendering, one queued).
@@ -113,7 +187,10 @@ const maxFramesInFlight = inFlightArg ? Number(inFlightArg.slice("--max-frames-i
 const scaleArg = process.argv.find((arg) => arg.startsWith("--resolution-scale="));
 const renderScale = Math.min(1, Math.max(0.1, scaleArg ? Number(scaleArg.slice("--resolution-scale=".length)) || 1 : 1));
 
-const contentUrl = resolveUrl(process.argv.find((arg) => arg.startsWith("--url="))?.slice("--url=".length));
+const urlArg = process.argv.find((arg) => arg.startsWith("--url="))?.slice("--url=".length);
+let contentUrl = urlArg ? resolveUrl(urlArg) : saved.lastUrl ?? defaultUrl;
+const noXr = process.argv.includes("--no-xr");
+let autoEnter = !process.argv.includes("--no-auto-enter");
 
 const addonPath = path.join(__dirname, "..", "native", "build", "Release", "tidepool_xr.node");
 
@@ -126,9 +203,12 @@ const stopTimeoutMs = 5000;
 
 let addon: Addon;
 let contentWindow: ContentWindow | undefined;
+let shell: Shell | undefined;
 let frameMessages = 0;
 let xrRunning = false;
 let quitting = false;
+let pageInXr = false;
+let headsetState = noXr ? "off (--no-xr)" : "starting";
 
 function checkEnvironment(): boolean
 {
@@ -172,10 +252,7 @@ function onXrEvent(event: XrEvent): void
 	{
 		const session: SessionInfo = JSON.parse(event.message);
 		log(`[xr] session: eye ${session.eyeWidth}x${session.eyeHeight}, ${session.refreshHz.toFixed(2)} Hz`);
-		if (!contentWindow)
-		{
-			contentWindow = createContentWindow({ url: contentUrl, session, sink: addon, autoEnter: !process.argv.includes("--no-auto-enter"), renderScale });
-		}
+		openContent(session);
 	}
 
 	else if (event.type === "refresh")
@@ -195,6 +272,12 @@ function onXrEvent(event: XrEvent): void
 		contentWindow?.sendFrame(event.message);
 	}
 
+	else if (event.type === "state")
+	{
+		headsetState = event.message.replace(/^XR_SESSION_STATE_/, "");
+		sendState();
+	}
+
 	else if (event.type === "pose")
 	{
 		log(`[pose] ${formatPose(event.message)}`);
@@ -212,6 +295,186 @@ function onXrEvent(event: XrEvent): void
 
 		app.exit(event.message && !quitting ? 1 : 0);
 	}
+}
+
+function openContent(session: SessionInfo): void
+{
+	if (contentWindow)
+	{
+		return;
+	}
+
+	rememberUrl(contentUrl);
+	contentWindow = createContentWindow({
+		url: contentUrl,
+		session,
+		sink: addon,
+		autoEnter,
+		renderScale,
+		onXrState(active)
+		{
+			pageInXr = active;
+			addon.setPageXrActive(active);
+			sendState();
+		},
+	});
+}
+
+// --- shell ---
+
+function sendState(): void
+{
+	const state: ShellState = {
+		url: contentWindow?.url() ?? contentUrl,
+		pageInXr,
+		autoEnter,
+		latency: pipelineLatency,
+		headset: headsetState,
+		recentUrls: saved.recentUrls ?? [],
+	};
+	shell?.sendState(state);
+}
+
+// Log lines go to the shell in batches; head pose lines (10 a second) stay in the terminal and the log file.
+let pendingLines: string[] = [];
+onLog((line) =>
+{
+	if (!line.includes("] [pose] "))
+	{
+		pendingLines.push(line);
+	}
+});
+
+function flushLog(): void
+{
+	if (pendingLines.length > 0 && shell)
+	{
+		shell.sendLog(pendingLines);
+		pendingLines = [];
+	}
+}
+
+function sendStats(): void
+{
+	if (!shell || noXr)
+	{
+		return;
+	}
+
+	const s = addon.getStats();
+	shell.sendStats({
+		fps: s.fps,
+		refreshHz: s.refreshHz,
+		paintsPerSec: s.paintsPerSec,
+		staleFrames: s.staleFrames,
+		heldBack: s.heldBack,
+		untagged: s.untagged,
+		tooOld: s.tooOld,
+		frameAgeMean: s.frameAgeMean,
+		surfaceAgeMs: s.surfaceAgeMs,
+		pageEyeWidth: s.pageEyeWidth,
+		pageEyeHeight: s.pageEyeHeight,
+		leftController: s.leftController,
+		rightController: s.rightController,
+	});
+}
+
+// The page preview: the newest painted surface, downscaled in the addon and sent as JPEG. Fewer updates in VR,
+// where the page is the huge side-by-side render.
+const previewWidth = 960;
+let lastPreviewPush = 0;
+let lastPreviewAt = 0;
+
+function sendPreview(): void
+{
+	const now = Date.now();
+	if (!shell || !contentWindow || !shell.wantsPreview() || now - lastPreviewAt < (pageInXr ? 250 : 66))
+	{
+		return;
+	}
+
+	const p = addon.previewSurface(previewWidth, lastPreviewPush);
+	if (!p)
+	{
+		return;
+	}
+
+	lastPreviewAt = now;
+	lastPreviewPush = p.push;
+	const jpeg = nativeImage.createFromBitmap(p.pixels, { width: p.width, height: p.height }).toJPEG(75);
+	shell.sendPreview(jpeg, { width: p.width, height: p.height, sourceWidth: p.sourceWidth, sourceHeight: p.sourceHeight });
+}
+
+function openShell(): void
+{
+	shell = createShellWindow({
+		ready()
+		{
+			log("shell ready");
+			flushLog();
+			sendState();
+		},
+		navigate(input)
+		{
+			const url = resolveUrl(input);
+			contentUrl = url;
+			rememberUrl(url);
+			if (contentWindow)
+			{
+				contentWindow.navigate(url);
+			}
+
+			else
+			{
+				log(`will load ${url} once the headset session starts`);
+			}
+
+			sendState();
+		},
+		reload()
+		{
+			contentWindow?.reload();
+		},
+		enterVr()
+		{
+			log("Enter VR from the shell");
+			contentWindow?.enterVr();
+		},
+		exitVr()
+		{
+			contentWindow?.exitVr();
+		},
+		setLatency(periods)
+		{
+			pipelineLatency = Math.max(0, Math.min(3, periods));
+			addon.setPipelineLatency(pipelineLatency);
+			log(`pipeline latency set to ${pipelineLatency} display periods`);
+		},
+		setAutoEnter(enabled)
+		{
+			autoEnter = enabled;
+			contentWindow?.setAutoEnter(enabled);
+			log(`auto Enter VR ${enabled ? "on" : "off"}`);
+		},
+		input(event)
+		{
+			contentWindow?.sendInput(event);
+		},
+		closed()
+		{
+			shell = undefined;
+			requestQuit("shell window closed");
+		},
+	});
+
+	setInterval(flushLog, 200);
+	setInterval(() =>
+	{
+		sendStats();
+		// The page's URL can change by itself (links, redirects).
+		sendState();
+	}, 1000);
+	setInterval(sendPreview, 33);
 }
 
 function requestQuit(reason: string): void
@@ -242,13 +505,14 @@ app.whenReady().then(() =>
 {
 	try
 	{
-		if (!checkEnvironment())
+		if (!checkEnvironment() && !noXr)
 		{
 			log("no usable OpenXR runtime, quitting");
 			app.exit(1);
 			return;
 		}
 
+		openShell();
 		addon.setPipelineLatency(pipelineLatency);
 		addon.setMaxFramesInFlight(maxFramesInFlight);
 		if (process.argv.includes("--debug-fake-views"))
@@ -260,6 +524,14 @@ app.whenReady().then(() =>
 		log(`pipeline latency ${pipelineLatency} display periods (page views are predicted this far past each frame's display time; --pipeline-latency=N)`);
 		log(`resolution scale ${renderScale} (times the page's framebufferScaleFactor; --resolution-scale=N)`);
 		log(`max frames in flight ${maxFramesInFlight === 0 ? "unlimited" : maxFramesInFlight} (new poses wait while the page is this many frames behind; --max-frames-in-flight=N)`);
+		if (noXr)
+		{
+			// No headset: a Quest 3-sized session (WiVRn's 90 Hz recommendation) so the page and shell still work.
+			log("--no-xr: not starting OpenXR; using a 2476x2594, 90 Hz stand-in session");
+			openContent({ eyeWidth: 2476, eyeHeight: 2594, refreshHz: 90 });
+			return;
+		}
+
 		xrRunning = addon.start(onXrEvent);
 		log(`OpenXR thread ${xrRunning ? "started" : "FAILED to start"}`);
 	}

@@ -17,6 +17,7 @@ namespace
 	uint64_t g_lastPushTag = 0;      // guarded by g_ringMutex
 	bool g_lastPushTagged = false;   // guarded by g_ringMutex
 	SurfaceFrame g_current;          // OpenXR thread only
+	IOSurfaceRef g_newest = nullptr; // guarded by g_ringMutex; retained, for the shell's preview
 
 	void retain(IOSurfaceRef s)
 	{
@@ -53,6 +54,7 @@ void surfacePush(IOSurfaceRef surface, uint64_t frameCount)
 	uint64_t tag = 0;
 	bool tagged = surfaceReadTag(surface, tag);
 	IOSurfaceRef dropped = nullptr;
+	IOSurfaceRef previousNewest = nullptr;
 	{
 		std::lock_guard<std::mutex> lock(g_ringMutex);
 		g_pushCount++;
@@ -64,12 +66,69 @@ void surfacePush(IOSurfaceRef surface, uint64_t frameCount)
 			dropped = g_ring.front().surface;
 			g_ring.pop_front();
 		}
+
+		retain(surface);
+		previousNewest = g_newest;
+		g_newest = surface;
+	}
+
+	if (previousNewest)
+	{
+		release(previousNewest);
 	}
 
 	if (dropped)
 	{
 		release(dropped);
 	}
+}
+
+bool surfacePreview(size_t maxWidth, uint64_t lastPush, SurfacePreview& out)
+{
+	IOSurfaceRef surface = nullptr;
+	uint64_t push = 0;
+	{
+		std::lock_guard<std::mutex> lock(g_ringMutex);
+		if (!g_newest || g_pushCount == lastPush)
+		{
+			return false;
+		}
+
+		surface = g_newest;
+		push = g_pushCount;
+		retain(surface);
+	}
+
+	bool ok = IOSurfaceGetPixelFormat(surface) == 'BGRA' && IOSurfaceLock(surface, kIOSurfaceLockReadOnly, nullptr) == kIOReturnSuccess;
+	if (ok)
+	{
+		size_t sw = IOSurfaceGetWidth(surface);
+		size_t sh = IOSurfaceGetHeight(surface);
+		size_t stride = IOSurfaceGetBytesPerRow(surface);
+		const uint8_t* base = static_cast<const uint8_t*>(IOSurfaceGetBaseAddress(surface));
+		size_t w = std::max<size_t>(1, std::min(maxWidth, sw));
+		size_t h = std::max<size_t>(1, sh * w / std::max<size_t>(1, sw));
+		out.width = w;
+		out.height = h;
+		out.sourceWidth = sw;
+		out.sourceHeight = sh;
+		out.push = push;
+		out.pixels.resize(w * h * 4);
+		for (size_t y = 0; y < h; y++)
+		{
+			const uint8_t* row = base + (y * sh / h) * stride;
+			uint32_t* dst = reinterpret_cast<uint32_t*>(out.pixels.data() + y * w * 4);
+			for (size_t x = 0; x < w; x++)
+			{
+				dst[x] = *reinterpret_cast<const uint32_t*>(row + (x * sw / w) * 4);
+			}
+		}
+
+		IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, nullptr);
+	}
+
+	release(surface);
+	return ok;
 }
 
 bool surfaceAcquire(SurfaceFrame& out, bool& fresh)
@@ -116,9 +175,16 @@ uint64_t surfacePushCount()
 void surfaceReset()
 {
 	std::deque<SurfaceFrame> taken;
+	IOSurfaceRef newest = nullptr;
 	{
 		std::lock_guard<std::mutex> lock(g_ringMutex);
 		taken.swap(g_ring);
+		std::swap(newest, g_newest);
+	}
+
+	if (newest)
+	{
+		release(newest);
 	}
 
 	for (SurfaceFrame& f : taken)

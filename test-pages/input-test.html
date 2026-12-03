@@ -1,0 +1,56 @@
+<!doctype html>
+<html>
+<head>
+	<meta charset="utf-8">
+	<title>input-test</title>
+	<style>
+		html, body
+		{
+			margin: 0;
+			height: 200%;
+			font: 24px -apple-system, Helvetica, sans-serif;
+			background: linear-gradient(#335, #533);
+			color: white;
+		}
+
+		button
+		{
+			font-size: 32px;
+			margin: 40px;
+		}
+
+		input
+		{
+			font-size: 28px;
+			margin: 0 40px;
+		}
+	</style>
+</head>
+<body>
+	<!-- Shell input check: logs clicks, typing and scrolling forwarded from the shell's preview. -->
+	<button id="button">Click me</button>
+	<input id="text" placeholder="type here">
+	<p id="out" style="margin: 40px">no input yet</p>
+	<script>
+		const out = document.getElementById("out");
+		function report(text)
+		{
+			out.textContent = text;
+			console.log(`input-test: ${text}`);
+		}
+
+		document.getElementById("button").addEventListener("click", (e) => report(`click at ${e.clientX},${e.clientY}`));
+		document.getElementById("text").addEventListener("input", (e) => report(`text "${e.target.value}"`));
+		window.addEventListener("keydown", (e) => report(`keydown ${e.key}`));
+		let lastScroll = 0;
+		window.addEventListener("scroll", () =>
+		{
+			if (Math.abs(window.scrollY - lastScroll) > 50)
+			{
+				lastScroll = window.scrollY;
+				report(`scrollY ${Math.round(window.scrollY)}`);
+			}
+		});
+	</script>
+</body>
+</html>

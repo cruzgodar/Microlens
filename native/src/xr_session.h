@@ -20,6 +20,19 @@ namespace xr
 		uint64_t framesDropped = 0;
 		std::string state = "none";
 		std::string lastError;
+		// Per-second snapshot for the shell's stats line (last full second).
+		double refreshHz = 0;
+		double paintsPerSec = 0;
+		uint64_t staleFrames = 0;   // frames that reused the previous page surface
+		uint64_t heldBack = 0;      // poses held back by backpressure
+		uint64_t untagged = 0;
+		uint64_t tooOld = 0;
+		double frameAgeMean = 0;    // OpenXR frames from pose to submit
+		double surfaceAgeMs = 0;
+		int pageEyeWidth = 0;
+		int pageEyeHeight = 0;
+		bool leftController = false;
+		bool rightController = false;
 	};
 
 	// Starts the OpenXR thread. Returns false if it is already running. Never blocks on OpenXR.
@@ -39,6 +52,10 @@ namespace xr
 
 	// Page frames that may be sent but not yet painted before new poses are held back (0 = unlimited).
 	void setMaxFramesInFlight(int frames);
+
+	// Whether the page has a WebXR session. Without one its surface is a 2D page, so the headset shows the test
+	// scene instead.
+	void setPageXrActive(bool active);
 
 	// Queues a vibration (hand 0 left, 1 right; amplitude 0..1) for the OpenXR thread's next frame. Any thread.
 	void applyHaptic(int hand, float amplitude, double durationMs);

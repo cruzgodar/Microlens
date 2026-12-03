@@ -19,10 +19,22 @@ export const logFilePath = path.join(logDir, `run-${stamp}.txt`);
 // Synchronous writes so nothing is lost when the app exits right after logging.
 const fd = fs.openSync(logFilePath, "a");
 
+const listeners: ((line: string) => void)[] = [];
+
+// Called with every logged line (the shell's log view).
+export function onLog(listener: (line: string) => void): void
+{
+	listeners.push(listener);
+}
+
 export function log(message: string): void
 {
 	const t = new Date();
 	const line = `[${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}.${pad(t.getMilliseconds(), 3)}] ${message}`;
 	console.log(line);
 	fs.writeSync(fd, line + "\n");
+	for (const listener of listeners)
+	{
+		listener(line);
+	}
 }

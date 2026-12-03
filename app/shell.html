@@ -1,0 +1,217 @@
+<!doctype html>
+<html>
+<head>
+	<meta charset="utf-8">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob:; style-src 'self' 'unsafe-inline'">
+	<title>Tidepool</title>
+	<style>
+		:root
+		{
+			color-scheme: light dark;
+			--bg: #f4f4f6;
+			--panel: #ffffff;
+			--text: #1c1c22;
+			--muted: #6b6b76;
+			--border: #d8d8de;
+			--accent: #2a6df4;
+			--good: #1f9d55;
+			--warn: #c27c0e;
+		}
+
+		@media (prefers-color-scheme: dark)
+		{
+			:root
+			{
+				--bg: #18181c;
+				--panel: #222228;
+				--text: #e8e8ee;
+				--muted: #9a9aa6;
+				--border: #36363e;
+				--accent: #5b8cff;
+				--good: #3ccf7e;
+				--warn: #f0a83a;
+			}
+		}
+
+		*
+		{
+			box-sizing: border-box;
+		}
+
+		html, body
+		{
+			margin: 0;
+			height: 100%;
+			background: var(--bg);
+			color: var(--text);
+			font: 13px -apple-system, BlinkMacSystemFont, sans-serif;
+		}
+
+		body
+		{
+			display: flex;
+			flex-direction: column;
+			padding: 10px;
+			gap: 8px;
+		}
+
+		.bar
+		{
+			display: flex;
+			gap: 6px;
+			align-items: center;
+			flex-wrap: wrap;
+		}
+
+		#url
+		{
+			flex: 1;
+			min-width: 200px;
+			font: 13px ui-monospace, Menlo, monospace;
+			padding: 6px 8px;
+			border: 1px solid var(--border);
+			border-radius: 6px;
+			background: var(--panel);
+			color: var(--text);
+		}
+
+		button
+		{
+			padding: 6px 12px;
+			border: 1px solid var(--border);
+			border-radius: 6px;
+			background: var(--panel);
+			color: var(--text);
+			font: inherit;
+			cursor: pointer;
+		}
+
+		button.primary
+		{
+			background: var(--accent);
+			border-color: var(--accent);
+			color: white;
+		}
+
+		button:disabled
+		{
+			opacity: 0.45;
+			cursor: default;
+		}
+
+		label
+		{
+			display: flex;
+			gap: 4px;
+			align-items: center;
+			color: var(--muted);
+			white-space: nowrap;
+		}
+
+		#stats
+		{
+			font: 12px ui-monospace, Menlo, monospace;
+			color: var(--muted);
+			white-space: pre-wrap;
+			min-height: 1.4em;
+		}
+
+		.badge
+		{
+			display: inline-block;
+			padding: 1px 7px;
+			border-radius: 999px;
+			border: 1px solid var(--border);
+			font-size: 12px;
+		}
+
+		.badge.on
+		{
+			color: var(--good);
+			border-color: var(--good);
+		}
+
+		.badge.warn
+		{
+			color: var(--warn);
+			border-color: var(--warn);
+		}
+
+		#preview-box
+		{
+			flex: 3;
+			min-height: 120px;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			background: #000;
+			border-radius: 8px;
+			overflow: hidden;
+		}
+
+		#preview
+		{
+			max-width: 100%;
+			max-height: 100%;
+			object-fit: contain;
+			outline: none;
+			cursor: default;
+			user-select: none;
+			-webkit-user-drag: none;
+		}
+
+		#preview:focus
+		{
+			box-shadow: 0 0 0 2px var(--accent);
+		}
+
+		#preview-hint
+		{
+			color: #888;
+		}
+
+		#log
+		{
+			flex: 2;
+			min-height: 80px;
+			margin: 0;
+			padding: 8px;
+			overflow: auto;
+			background: var(--panel);
+			border: 1px solid var(--border);
+			border-radius: 8px;
+			font: 11px ui-monospace, Menlo, monospace;
+			white-space: pre-wrap;
+			word-break: break-all;
+		}
+	</style>
+</head>
+<body>
+	<form class="bar" id="nav">
+		<input id="url" list="recent" spellcheck="false" autocomplete="off" placeholder="localhost:5500/applets/mandelbulb">
+		<datalist id="recent"></datalist>
+		<button type="submit" class="primary">Go</button>
+		<button type="button" id="reload">Reload</button>
+		<button type="button" id="enter-vr">Enter VR</button>
+		<button type="button" id="exit-vr">Exit VR</button>
+		<label><input type="checkbox" id="auto-enter"> Auto Enter VR</label>
+	</form>
+
+	<div class="bar">
+		<span class="badge" id="headset">headset: …</span>
+		<span class="badge" id="page-xr">page: not in VR</span>
+		<label>Pipeline latency <input type="range" id="latency" min="0" max="3" step="0.25"> <span id="latency-value"></span></label>
+	</div>
+
+	<div id="stats"></div>
+
+	<div id="preview-box">
+		<span id="preview-hint">Waiting for the page…</span>
+		<img id="preview" tabindex="0" alt="" hidden>
+	</div>
+
+	<pre id="log"></pre>
+
+	<script src="../dist/shell-ui.js"></script>
+</body>
+</html>

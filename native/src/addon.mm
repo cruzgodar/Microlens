@@ -149,6 +149,35 @@ static Napi::Value SetMaxFramesInFlight(const Napi::CallbackInfo& info)
 	return info.Env().Undefined();
 }
 
+static Napi::Value SetPageXrActive(const Napi::CallbackInfo& info)
+{
+	xr::setPageXrActive(info.Length() > 0 && info[0].ToBoolean().Value());
+	return info.Env().Undefined();
+}
+
+// previewSurface(maxWidth, lastPush): { width, height, sourceWidth, sourceHeight, push, pixels: Buffer (BGRA) }, or
+// null if nothing new was painted since lastPush.
+static Napi::Value PreviewSurface(const Napi::CallbackInfo& info)
+{
+	Napi::Env env = info.Env();
+	size_t maxWidth = info.Length() > 0 && info[0].IsNumber() ? (size_t)info[0].As<Napi::Number>().Int64Value() : 960;
+	uint64_t lastPush = info.Length() > 1 && info[1].IsNumber() ? (uint64_t)info[1].As<Napi::Number>().Int64Value() : 0;
+	SurfacePreview p;
+	if (!surfacePreview(maxWidth, lastPush, p))
+	{
+		return env.Null();
+	}
+
+	Napi::Object out = Napi::Object::New(env);
+	out.Set("width", Napi::Number::New(env, (double)p.width));
+	out.Set("height", Napi::Number::New(env, (double)p.height));
+	out.Set("sourceWidth", Napi::Number::New(env, (double)p.sourceWidth));
+	out.Set("sourceHeight", Napi::Number::New(env, (double)p.sourceHeight));
+	out.Set("push", Napi::Number::New(env, (double)p.push));
+	out.Set("pixels", Napi::Buffer<uint8_t>::Copy(env, p.pixels.data(), p.pixels.size()));
+	return out;
+}
+
 // applyHaptic(hand: 0 | 1, amplitude: 0..1, durationMs)
 static Napi::Value ApplyHaptic(const Napi::CallbackInfo& info)
 {
@@ -171,6 +200,18 @@ static Napi::Value GetStats(const Napi::CallbackInfo& info)
 	out.Set("framesDropped", Napi::Number::New(env, (double)s.framesDropped));
 	out.Set("state", s.state);
 	out.Set("lastError", s.lastError);
+	out.Set("refreshHz", Napi::Number::New(env, s.refreshHz));
+	out.Set("paintsPerSec", Napi::Number::New(env, s.paintsPerSec));
+	out.Set("staleFrames", Napi::Number::New(env, (double)s.staleFrames));
+	out.Set("heldBack", Napi::Number::New(env, (double)s.heldBack));
+	out.Set("untagged", Napi::Number::New(env, (double)s.untagged));
+	out.Set("tooOld", Napi::Number::New(env, (double)s.tooOld));
+	out.Set("frameAgeMean", Napi::Number::New(env, s.frameAgeMean));
+	out.Set("surfaceAgeMs", Napi::Number::New(env, s.surfaceAgeMs));
+	out.Set("pageEyeWidth", Napi::Number::New(env, s.pageEyeWidth));
+	out.Set("pageEyeHeight", Napi::Number::New(env, s.pageEyeHeight));
+	out.Set("leftController", Napi::Boolean::New(env, s.leftController));
+	out.Set("rightController", Napi::Boolean::New(env, s.rightController));
 	return out;
 }
 
@@ -282,6 +323,8 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("setPipelineLatency", Napi::Function::New(env, SetPipelineLatency));
 	exports.Set("setDebugFakeViews", Napi::Function::New(env, SetDebugFakeViews));
 	exports.Set("setMaxFramesInFlight", Napi::Function::New(env, SetMaxFramesInFlight));
+	exports.Set("setPageXrActive", Napi::Function::New(env, SetPageXrActive));
+	exports.Set("previewSurface", Napi::Function::New(env, PreviewSurface));
 	exports.Set("applyHaptic", Napi::Function::New(env, ApplyHaptic));
 	exports.Set("inspectSurface", Napi::Function::New(env, InspectSurface));
 	exports.Set("submitSurface", Napi::Function::New(env, SubmitSurface));

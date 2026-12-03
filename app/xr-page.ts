@@ -151,7 +151,8 @@ function baseLayer(): HostLayer | null
 // size of later layers (WILSON's "VR Quality" slider builds a new layer) is set by resizing this object first.
 let swapchain: XRHostSwapchain | null = null;
 
-function applyRenderSize(pageScale: number): void
+// force: the window is at the browsing size (session start), so resize it even if the render size is unchanged.
+function applyRenderSize(pageScale: number, force = false): void
 {
 	const requested = pageScale > 0 ? pageScale : 1;
 	const scale = Math.min(1, Math.max(0.1, requested * bridge.renderScale));
@@ -164,7 +165,7 @@ function applyRenderSize(pageScale: number): void
 		swapchain.height = newHeight;
 	}
 
-	if (newWidth === width && newHeight === height)
+	if (newWidth === width && newHeight === height && !force)
 	{
 		return;
 	}
@@ -184,7 +185,7 @@ function applyRenderSize(pageScale: number): void
 const backend: XRHostBackend = {
 	beginSwapchain(options: XRHostSwapchainOptions): XRHostSwapchain
 	{
-		applyRenderSize(options.scale);
+		applyRenderSize(options.scale, true);
 		log(`beginSwapchain: arraySize ${options.arraySize}, scale ${options.scale}, format 0x${options.format.toString(16)} -> ${width}x${height} side by side, ${refreshHz.toFixed(1)} Hz`);
 		// No rate list: the headset's rate can change after this (see FrameMessage.hz), and only it picks the rate.
 		swapchain = { width, height, arraySize: 1, rate: refreshHz, rates: [], hasStage: false };
@@ -248,6 +249,19 @@ layerGlobal.XRWebGLLayer = class extends IwerLayer
 		super(session, context, init);
 	}
 };
+
+// The shell's Exit VR button (main runs this in the page).
+Object.defineProperty(window, Symbol.for("tidepool.exitXR"), {
+	value: () =>
+	{
+		const session = device.activeSession;
+		if (session)
+		{
+			log("Exit VR from the shell");
+			session.end().catch((error: unknown) => log(`ending the session failed: ${String(error)}`));
+		}
+	},
+});
 
 // --- controllers: the addon's OpenXR action state, written into IWER's host input before each frame ---
 
@@ -355,12 +369,8 @@ function onSessionEnded(detail: string): void
 	dummyTexture = null;
 	swapchain = null;
 	restoreCanvas();
-	if (width !== eyeWidth * 2 || height !== eyeHeight)
-	{
-		width = eyeWidth * 2;
-		height = eyeHeight;
-		bridge.resize(width, height);
-	}
+	// Back to the browsing size (0 x 0: main's choice).
+	bridge.resize(0, 0);
 
 	bridge.xrState("ended", detail);
 }
