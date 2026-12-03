@@ -265,6 +265,36 @@ namespace
 	const int tagBits = 40;
 }
 
+bool surfaceLooksBlack(IOSurfaceRef surface)
+{
+	if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, nullptr) != kIOReturnSuccess)
+	{
+		return false;
+	}
+
+	const uint8_t* base = static_cast<const uint8_t*>(IOSurfaceGetBaseAddress(surface));
+	size_t stride = IOSurfaceGetBytesPerRow(surface);
+	size_t w = IOSurfaceGetWidth(surface);
+	size_t h = IOSurfaceGetHeight(surface);
+	bool black = true;
+	for (int eye = 0; eye < 2 && black; eye++)
+	{
+		for (int i = 1; i <= 5 && black; i++)
+		{
+			for (int j = 1; j <= 5 && black; j++)
+			{
+				size_t x = (size_t)eye * (w / 2) + (w / 2) * (size_t)i / 6;
+				size_t y = h * (size_t)j / 6;
+				const uint8_t* px = base + y * stride + x * 4;
+				black = px[0] <= 2 && px[1] <= 2 && px[2] <= 2;
+			}
+		}
+	}
+
+	IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, nullptr);
+	return black;
+}
+
 std::string surfaceDescribeTag(IOSurfaceRef surface)
 {
 	if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, nullptr) != kIOReturnSuccess)

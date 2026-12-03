@@ -24,7 +24,7 @@ interface HelloInfo
 
 interface XrEvent
 {
-	type: "log" | "state" | "session" | "frame" | "pose" | "exited";
+	type: "log" | "state" | "session" | "refresh" | "frame" | "pose" | "exited";
 	message: string;
 }
 
@@ -171,6 +171,13 @@ function onXrEvent(event: XrEvent): void
 		{
 			contentWindow = createContentWindow({ url: contentUrl, session, sink: addon, autoEnter: !process.argv.includes("--no-auto-enter") });
 		}
+	}
+
+	else if (event.type === "refresh")
+	{
+		const { refreshHz } = JSON.parse(event.message) as { refreshHz: number };
+		log(`[xr] refresh rate changed to ${refreshHz.toFixed(2)} Hz`);
+		contentWindow?.setRefreshRate(refreshHz);
 	}
 
 	else if (event.type === "frame")

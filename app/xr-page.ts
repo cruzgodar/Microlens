@@ -148,7 +148,8 @@ const backend: XRHostBackend = {
 	beginSwapchain(options: XRHostSwapchainOptions): XRHostSwapchain
 	{
 		log(`beginSwapchain: arraySize ${options.arraySize}, scale ${options.scale}, format 0x${options.format.toString(16)} -> ${width}x${height} side by side, ${refreshHz.toFixed(1)} Hz`);
-		return { width, height, arraySize: 1, rate: refreshHz, rates: [refreshHz], hasStage: false };
+		// No rate list: the headset's rate can change after this (see FrameMessage.hz), and only it picks the rate.
+		return { width, height, arraySize: 1, rate: refreshHz, rates: [], hasStage: false };
 	},
 
 	endSession(): void
@@ -441,6 +442,11 @@ let insideHostFrame = false;
 let stamping = false;
 let drawsInside = 0;
 let drawsOutside = 0;
+let callsThisFrame = 0; // clears and draws inside the current XR frame
+let drawsThisFrame = 0; // draws (not clears) inside the current XR frame
+let framesWithoutGl = 0;
+let framesClearOnly = 0;
+let emptyFramesLogged = 0;
 let drawsWrapped: WebGLRenderingContext | WebGL2RenderingContext | null = null;
 
 function wrapDrawCalls(gl: WebGLRenderingContext | WebGL2RenderingContext): void
@@ -470,6 +476,11 @@ function wrapDrawCalls(gl: WebGLRenderingContext | WebGL2RenderingContext): void
 			else if (insideHostFrame)
 			{
 				drawsInside++;
+				callsThisFrame++;
+				if (name !== "clear")
+				{
+					drawsThisFrame++;
+				}
 			}
 
 			else
@@ -513,6 +524,7 @@ bridge.onFrame((json: string) =>
 	(hostFrame.views as Float32Array).set(message.views);
 	(hostFrame.localPose as Float32Array).set(message.local);
 	hostFrame.baseIsStage = message.stage;
+	hostFrame.frameRate = message.hz > 0 ? message.hz : refreshHz;
 	applyHands(message.hands);
 
 	const start = performance.now();
@@ -527,12 +539,38 @@ bridge.onFrame((json: string) =>
 		wrapDrawCalls(layer.context);
 	}
 
+	callsThisFrame = 0;
+	drawsThisFrame = 0;
 	insideHostFrame = true;
 	device.runHostFrame(hostFrame);
 	insideHostFrame = false;
-	stamping = true;
-	stampFrameId(message.id);
-	stamping = false;
+
+	// A frame the page didn't draw in must not be presented: with preserveDrawingBuffer false, the stamp alone would
+	// put a cleared (black) canvas on screen. Unstamped, the canvas keeps showing the last frame.
+	if (callsThisFrame === 0)
+	{
+		framesWithoutGl++;
+		if (layer && emptyFramesLogged++ < 10)
+		{
+			log(`XR frame ${message.id}: the page made no GL calls; not stamped, so the previous frame stays on screen`);
+		}
+	}
+
+	else
+	{
+		if (drawsThisFrame === 0)
+		{
+			framesClearOnly++;
+			if (emptyFramesLogged++ < 10)
+			{
+				log(`XR frame ${message.id}: the page cleared but drew nothing (this frame will be blank)`);
+			}
+		}
+
+		stamping = true;
+		stampFrameId(message.id);
+		stamping = false;
+	}
 
 
 	frames++;
@@ -574,12 +612,19 @@ setInterval(() =>
 			problems.push(`${drawsOutside} GL draws outside XR callbacks`);
 		}
 
+		if (framesWithoutGl > 0 || framesClearOnly > 0)
+		{
+			problems.push(`${framesWithoutGl} XR frames without GL calls, ${framesClearOnly} cleared but not drawn`);
+		}
+
 		log(`XR frames: ${(frames * 1000 / (now - windowStart)).toFixed(1)}/s from headset poses, views ${aheadSum / frames >= 0 ? "" : "-"}${Math.abs(aheadSum / frames).toFixed(1)} ms ahead on arrival, page frame callbacks avg ${(runMsSum / frames).toFixed(2)} ms, frame ids skipped (held back or missed) ${skippedIds}${problems.length ? "; WARNING: " + problems.join("; ") : ""}`);
 	}
 
 	frames = 0;
 	drawsInside = 0;
 	drawsOutside = 0;
+	framesWithoutGl = 0;
+	framesClearOnly = 0;
 	aheadSum = 0;
 	runMsSum = 0;
 	skippedIds = 0;

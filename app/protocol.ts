@@ -38,6 +38,8 @@ export interface FrameMessage
 	id: number;
 	// Milliseconds from when the addon sent it until the views' display time.
 	aheadMs: number;
+	// Current display refresh rate (it can change after the session starts).
+	hz: number;
 	stage: boolean;
 	// Per view: position x, y, z, orientation x, y, z, w, then XrFovf angleLeft, angleRight, angleUp, angleDown.
 	views: number[];

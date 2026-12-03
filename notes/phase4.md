@@ -60,3 +60,24 @@ The raymarcher gets heavier near the surface. With no backpressure, poses keep q
 - The cap of 3 leaves room for the normal 2-frame pipeline.
 - Backpressure only applies while tagged frames keep arriving (a tag was read in the last 500 ms), so pages that aren't rendering, or can't be tagged, still get every pose.
 - The per-second `page:` line now reports frames held back and the most frames in flight; 0 turns the cap off.
+
+## Image quality and black frames (2026-12-02)
+
+User report: brief fully black frames every few seconds, and WILSON's foveation is much more visible than on PC.
+
+**Projection.** IWER's `hostPerspective` is the standard off-axis matrix. WILSON puts its fovea at `(-P[8], -P[9])`, the eye's forward axis (left eye: NDC about +0.24, +0.19 for FOV L -54°, R 40°, U 44°, D -55°), so its placement is correct. The 2476x2594 image covers the FOV with pixels about 3% non-square, but it's submitted with the same FOV, so no stretching reaches the headset.
+
+**Resolution.** The page renders the full recommended 2476x2594 per eye (WILSON `framebufferScale: 1`), blitted 1:1. WiVRn's server log shows the bottleneck downstream:
+
+- each eye is encoded at **1280x1344** (HEVC 10-bit, about 25 Mbit/s per eye, 50 Mbit/s total);
+- a WiVRn foveation pass runs before encoding.
+
+The periphery is therefore downsampled about 2x and compressed on top of WILSON's own foveation. No `~/.config/wivrn/config.json` exists, so these are defaults. The dashboard has Bitrate and Scale settings.
+
+**Refresh rate bug.** WiVRn reports a placeholder 16 ms period (62.5 Hz) until the headset is worn. Session info used the first frame's period, so Chromium painted at most 62 fps all session. The addon now emits `refresh` when the period stays more than 2% off for 45 frames. Main then calls `setFrameRate`, and the page takes `FrameMessage.hz` as IWER's frame rate (swapchain rates list now empty).
+
+**Black frames: diagnostics plus one fix.**
+
+- Addon: logs short runs (up to 10 frames) of all-black page surfaces (5x5 samples per eye) between normal frames.
+- Page: counts XR frames with no GL calls and frames that cleared but drew nothing.
+- Fix: a frame with no GL calls is no longer stamped. With `preserveDrawingBuffer: false`, the stamp alone presented a cleared (black) canvas; unstamped, the previous frame stays on screen.

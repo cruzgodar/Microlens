@@ -66,6 +66,11 @@ namespace
 		float floorY = -1.6f; // LOCAL-space floor height; replaced by the STAGE origin once it is located
 		bool floorFromStage = false;
 		bool sessionInfoSent = false;
+		double announcedHz = 0; // refresh rate last told to JS
+		int rateMismatch = 0;   // consecutive frames whose period disagrees with announcedHz
+		bool lastFreshBlack = false;
+		uint64_t blackRunStart = 0;
+		int blackRunsLogged = 0;
 		uint64_t frameId = 0;
 		std::vector<SentPose> sentPoses = std::vector<SentPose>(sentPoseCount);
 		// Backpressure: ids sent to the page that it hasn't painted yet (by the newest frame id tag read back).
@@ -94,6 +99,7 @@ namespace
 		uint64_t pageFramesInvalid = 0; // ...skipped because the views weren't valid
 		uint64_t pageFramesHeld = 0;    // ...held back because the page was too many frames behind
 		size_t inFlightMax = 0;
+		uint64_t blackRuns = 0; // runs of up to 10 all-black page frames between non-black ones
 		uint64_t tagMatched = 0;        // page frames submitted with the pose they were rendered from
 		uint64_t tagAgeSum = 0;         // sum over matched frames of (submit frame id - rendered frame id)
 		uint64_t tagAgeMax = 0;
@@ -692,8 +698,8 @@ namespace
 		}
 
 		char buf[2048];
-		int len = snprintf(buf, sizeof(buf), "{\"id\":%llu,\"aheadMs\":%.3f,\"stage\":%s,\"views\":[", (unsigned long long)s.frameId,
-			aheadMs, stage ? "true" : "false");
+		int len = snprintf(buf, sizeof(buf), "{\"id\":%llu,\"aheadMs\":%.3f,\"hz\":%.3f,\"stage\":%s,\"views\":[", (unsigned long long)s.frameId,
+			aheadMs, s.announcedHz, stage ? "true" : "false");
 		for (int i = 0; i < 2; i++)
 		{
 			const XrPosef& p = views[i].pose;
@@ -773,7 +779,31 @@ namespace
 			char buf[160];
 			snprintf(buf, sizeof(buf), "{\"eyeWidth\":%d,\"eyeHeight\":%d,\"refreshHz\":%.3f}", s.eyes[0].width, s.eyes[0].height, hz);
 			logf("display period %.3f ms (%.2f Hz)", fs.predictedDisplayPeriod / 1e6, hz);
+			s.announcedHz = hz;
 			emit("session", buf);
+		}
+
+		// WiVRn reports a placeholder period (16 ms) until the headset is worn, so follow later changes.
+		else if (s.sessionInfoSent && fs.predictedDisplayPeriod > 0)
+		{
+			double hz = 1e9 / (double)fs.predictedDisplayPeriod;
+			if (std::fabs(hz - s.announcedHz) > 0.02 * s.announcedHz)
+			{
+				if (++s.rateMismatch >= 45)
+				{
+					logf("display period now %.3f ms (%.2f Hz, was %.2f Hz)", fs.predictedDisplayPeriod / 1e6, hz, s.announcedHz);
+					s.announcedHz = hz;
+					s.rateMismatch = 0;
+					char buf[64];
+					snprintf(buf, sizeof(buf), "{\"refreshHz\":%.3f}", hz);
+					emit("refresh", buf);
+				}
+			}
+
+			else
+			{
+				s.rateMismatch = 0;
+			}
 		}
 
 		XrFrameBeginInfo bi { XR_TYPE_FRAME_BEGIN_INFO };
@@ -829,6 +859,29 @@ namespace
 			bool fresh = false;
 			bool havePage = surfaceAcquire(page, fresh);
 			const SentPose* rendered = nullptr;
+			if (havePage && fresh)
+			{
+				// Diagnostic for brief black flashes: short runs of all-black page frames between normal ones.
+				bool black = surfaceLooksBlack(page.surface);
+				if (black && !s.lastFreshBlack)
+				{
+					s.blackRunStart = s.frameId;
+				}
+
+				else if (!black && s.lastFreshBlack && s.frameId - s.blackRunStart <= 10 && s.blackRunStart != 0)
+				{
+					c.blackRuns++;
+					if (s.blackRunsLogged++ < 20)
+					{
+						logf("black page frames: an all-black page surface for %llu frames (frames %llu-%llu), then normal again",
+							(unsigned long long)(s.frameId - s.blackRunStart), (unsigned long long)s.blackRunStart,
+							(unsigned long long)(s.frameId - 1));
+					}
+				}
+
+				s.lastFreshBlack = black;
+			}
+
 			if (havePage)
 			{
 				uint64_t tag = 0;
@@ -1046,6 +1099,11 @@ namespace
 				(pushes - c.pushCountAtStart) / elapsed, (unsigned long long)c.windowPageFrames, (unsigned long long)c.windowStale,
 				c.windowPageFrames > 0 ? c.windowAgeMs / c.windowPageFrames : 0.0, (unsigned long long)c.pageFramesSent,
 				(unsigned long long)c.pageFramesInvalid, (unsigned long long)c.pageFramesHeld, c.inFlightMax, g_latencyFrames.load());
+		}
+
+		if (c.blackRuns > 0)
+		{
+			logf("black page frames: %llu short black runs this second", (unsigned long long)c.blackRuns);
 		}
 
 		if (c.handActive[0] + c.handActive[1] > 0)

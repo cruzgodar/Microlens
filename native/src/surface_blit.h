@@ -63,5 +63,8 @@ std::vector<std::array<int, 3>> surfaceProbe(IOSurfaceRef surface, const std::ve
 // and the checksum matches. The id is the low 32 bits only.
 bool surfaceReadTag(IOSurfaceRef surface, uint64_t& id);
 
+// Diagnostic: true if a 5x5 grid of samples in each half (away from the tag row) is all black.
+bool surfaceLooksBlack(IOSurfaceRef surface);
+
 // Diagnostic: the first bottom-left pixels as "(r,g,b) ..." for logging an unreadable tag.
 std::string surfaceDescribeTag(IOSurfaceRef surface);

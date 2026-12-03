@@ -110,6 +110,8 @@ export interface ContentWindow
 	window: BrowserWindow;
 	// Forwards one FrameMessage JSON string to the page (dropped until the page has its port).
 	sendFrame(json: string): void;
+	// The headset's refresh rate changed: repaint at the new rate.
+	setRefreshRate(hz: number): void;
 }
 
 export function createContentWindow({ url, session, sink, autoEnter }: ContentOptions): ContentWindow
@@ -365,6 +367,13 @@ export function createContentWindow({ url, session, sink, autoEnter }: ContentOp
 		sendFrame(json: string)
 		{
 			framePort?.postMessage(json);
+		},
+		setRefreshRate(hz: number)
+		{
+			// Later sessionInfo replies (page reloads) get the new rate too.
+			session.refreshHz = hz;
+			win.webContents.setFrameRate(Math.round(hz));
+			log(`content frame rate set to ${Math.round(hz)}, reads back ${win.webContents.getFrameRate()}`);
 		},
 	};
 }
