@@ -123,3 +123,19 @@ Passing it on the command line still works for VR-only sessions.
   "Headset connected" and the rate went 90 → 72 → 120). Now Tidepool checks once a second and asks again while the
   rate differs. At 72 Hz the frame budget (13.9 ms) covers the ~12 ms encode.
 - WiVRn also logs "request refresh rate: 0Hz" every 10 s while no app is running; not from Tidepool.
+
+## Round 5 (2026-12-03): `--refresh-rate=72` "makes the jitter worse"
+
+- Run run-20261203-120022: the headset did switch to 72 Hz (after bouncing to 120 when put on), but WiVRn still
+  encoded only **63 fps** (stream 0 encode p50 12.4 ms; stream 1 p95 18 ms at ~99 Mbit/s) and repeated 132 frames
+  per 10 s, skipped 44, showed 27 late. Tidepool's page also painted only ~60/s at 72 Hz (11–14 stale frames/s,
+  pose to paint ~14 ms, about one period). Fewer repeats than at 120 Hz, but each is a longer, bigger jump (~9 mm
+  at 72 Hz vs ~6 mm at 120), on top of the lower frame rate.
+- **The encoder slowdown began with the user's WiVRn settings change on 2026-12-02 ~19:45** (phase4.md "120 Hz":
+  120 Hz, bitrate raised, foveation at its 30% minimum). WiVRn picks the stream size when the headset connects:
+  - before (09:20, 19:27, 19:36): 1280x1344 per eye, 24.7 Mbit/s, at 90 Hz: encode p50 2.8 ms, 90.0 fps encoded,
+    "repeated 0" (0–1 per 10 s);
+  - since 19:50: 2176x2304 per eye, 98.8 Mbit/s: encode p50 6–12 ms, p95 14–18 ms, 63–77 fps encoded, ~46
+    repeated frames/s at 120 Hz.
+- So the fix is on WiVRn's side: a smaller stream (more foveation) and a lower bitrate, at 90 or 120 Hz. No WiVRn
+  config.json exists (~/.config/wivrn); the settings are the dashboard's and the headset app's.
