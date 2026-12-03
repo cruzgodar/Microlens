@@ -171,3 +171,25 @@ Passing it on the command line still works for VR-only sessions.
   requires paint gaps under 25 ms.
 - Input arrived only before Enter VR this time (mouseMove, mouseDown, mouseUp, mouseEnter), so the stuck case
   didn't come up.
+
+## Prototype: a separate headset window, so the page stays interactive in VR (2026-12-03)
+
+Idea: the page opens a same-origin `about:blank` popup (same renderer process, so scriptable), made offscreen with a
+shared texture at the headset size. Each XR frame is copied from the page's WebGL canvas into a canvas in the popup,
+and the addon takes the popup's paints, leaving the page window at the browsing size.
+
+Standalone test (Electron 45.5, 6192x3243 WebGL2 canvas, `preserveDrawingBuffer: false`):
+- **The copy works and is cheap:** `drawImage(glCanvas)` into the popup's 2D canvas right after drawing, 0.07 ms per
+  frame at 120 frames/s.
+- **But the popup never paints.** Electron decides offscreen rendering when it creates a WebContents, and a
+  `window.open` child's WebContents is created by Chromium before Electron sees it:
+  - `overrideBrowserWindowOptions` with `webPreferences.offscreen`: `isOffscreen()` is true but the popup's
+    viewport stays 0x0 and no paint events arrive (shared texture or bitmap, `show` true or false, after
+    `startPainting`, `invalidate`, `setContentSize`).
+  - Inheriting the opener's preferences, or `createWindow` with our own `BrowserWindow` around the given
+    `webContents`: not offscreen at all (viewport 6192x3243, no paint events).
+- Other routes out of the renderer don't fit either: `sharedTexture` only imports native textures as read-only
+  VideoFrames; reading pixels back is ~80 MB per frame (~10 GB/s at 120 Hz) before the copy to the main process;
+  windows created by main are separate processes that can't share a canvas; one window paints one viewport, so the
+  page's layout can't sit beside the headset image without the page laying out at the combined size.
+- So this needs Electron to create window.open children with an offscreen view (a patched Electron build).
