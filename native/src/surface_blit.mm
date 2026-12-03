@@ -4,6 +4,7 @@
 #include "surface_blit.h"
 
 #include <algorithm>
+#include <condition_variable>
 #include <deque>
 #include <mutex>
 
@@ -16,6 +17,8 @@ namespace
 	uint64_t g_pushCount = 0;        // guarded by g_ringMutex
 	uint64_t g_lastPushTag = 0;      // guarded by g_ringMutex
 	bool g_lastPushTagged = false;   // guarded by g_ringMutex
+	std::vector<SurfaceArrival> g_arrivals; // guarded by g_ringMutex; tagged pushes not yet taken
+	std::condition_variable g_pushed;
 	SurfaceFrame g_current;          // OpenXR thread only
 
 	void retain(IOSurfaceRef s)
@@ -58,13 +61,21 @@ void surfacePush(IOSurfaceRef surface, uint64_t frameCount)
 		g_pushCount++;
 		g_lastPushTag = tag;
 		g_lastPushTagged = tagged;
-		g_ring.push_back({ surface, g_pushCount, frameCount, std::chrono::steady_clock::now() });
+		auto now = std::chrono::steady_clock::now();
+		g_ring.push_back({ surface, g_pushCount, frameCount, now, tagged, tag });
 		if (g_ring.size() > ringSize)
 		{
 			dropped = g_ring.front().surface;
 			g_ring.pop_front();
 		}
+
+		if (tagged && g_arrivals.size() < 256)
+		{
+			g_arrivals.push_back({ tag, now });
+		}
 	}
+
+	g_pushed.notify_all();
 
 	if (dropped)
 	{
@@ -72,12 +83,32 @@ void surfacePush(IOSurfaceRef surface, uint64_t frameCount)
 	}
 }
 
-bool surfaceAcquire(SurfaceFrame& out, bool& fresh)
+bool surfaceAcquire(SurfaceFrame& out, bool& fresh, const uint32_t* maxTag)
 {
 	std::deque<SurfaceFrame> taken;
 	{
 		std::lock_guard<std::mutex> lock(g_ringMutex);
-		taken.swap(g_ring);
+		bool allTagged = std::all_of(g_ring.begin(), g_ring.end(), [](const SurfaceFrame& f) { return f.tagged; });
+		if (maxTag && allTagged)
+		{
+			// Take everything up to the newest surface at or before maxTag (tags compared by signed difference).
+			size_t count = 0;
+			for (size_t i = 0; i < g_ring.size(); i++)
+			{
+				if ((int32_t)((uint32_t)g_ring[i].tag - *maxTag) <= 0)
+				{
+					count = i + 1;
+				}
+			}
+
+			taken.assign(g_ring.begin(), g_ring.begin() + count);
+			g_ring.erase(g_ring.begin(), g_ring.begin() + count);
+		}
+
+		else
+		{
+			taken.swap(g_ring);
+		}
 	}
 
 	fresh = !taken.empty();
@@ -105,6 +136,20 @@ bool surfaceLatestTag(uint64_t& tag)
 	std::lock_guard<std::mutex> lock(g_ringMutex);
 	tag = g_lastPushTag;
 	return g_lastPushTagged;
+}
+
+void surfaceTakeArrivals(std::vector<SurfaceArrival>& out)
+{
+	out.clear();
+	std::lock_guard<std::mutex> lock(g_ringMutex);
+	out.swap(g_arrivals);
+}
+
+bool surfaceWaitForTag(uint32_t tag, std::chrono::steady_clock::time_point deadline)
+{
+	std::unique_lock<std::mutex> lock(g_ringMutex);
+	// Tags are the low 32 bits of increasing ids, so compare by signed difference.
+	return g_pushed.wait_until(lock, deadline, [&] { return g_lastPushTagged && (int32_t)((uint32_t)g_lastPushTag - tag) >= 0; });
 }
 
 uint64_t surfacePushCount()

@@ -76,7 +76,7 @@ export interface SessionInfoReply
 {
 	version: number;
 	session: SessionInfo | null;
-	// --resolution-scale: multiplies the page's own framebufferScaleFactor (result clamped to 0.1..1).
+	// --resolution-scale: multiplies the page's own framebufferScaleFactor (result clamped to 0.1..max(1, this)).
 	renderScale: number;
 }
 

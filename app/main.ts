@@ -88,6 +88,9 @@ interface Addon
 	getStats(): XrStats;
 	setPipelineLatency(frames: number): void;
 	setMaxFramesInFlight(frames: number): void;
+	setPaintWait(ms: number): void;
+	setFramePacing(pacing: number): void;
+	setSwapchainScale(scale: number): void;
 	setDebugFakeViews(enabled: boolean): void;
 	inspectSurface(handle: Buffer): SurfaceInfo;
 	submitSurface(handle: Buffer, frameCount: number): void;
@@ -167,20 +170,31 @@ function rememberUrl(url: string): void
 	}
 }
 
-const latencyArg = process.argv.find((arg) => arg.startsWith("--pipeline-latency="));
-// 0 by default: felt best in the headset (Checkpoint 3.3), though frames are shown one OpenXR frame after their
-// views were sent, so 1 would match the display time exactly. Submitting the rendered pose makes either stable.
-const pipelineLatency = latencyArg ? Number(latencyArg.slice("--pipeline-latency=".length)) : 0;
+const latencyArg = process.argv.find((arg) => arg.startsWith("--pipeline-latency="))?.slice("--pipeline-latency=".length);
+// 0 by default: felt best in the headset (Checkpoint 3.3), though frames are shown frame-age OpenXR frames after
+// their views were sent, so that would match the display time exactly. auto (-1 to the addon) follows the measured
+// frame age. Submitting the rendered pose makes any of these stable.
+const pipelineLatency = latencyArg === "auto" ? -1 : Number(latencyArg ?? 0) || 0;
 
 // Poses sent to the page but not yet painted before new ones are held back; 0 = unlimited. Paints are counted as
 // they arrive, so 2 covers the normal pipeline (one frame rendering, one queued).
 const inFlightArg = process.argv.find((arg) => arg.startsWith("--max-frames-in-flight="));
 const maxFramesInFlight = inFlightArg ? Number(inFlightArg.slice("--max-frames-in-flight=".length)) : 2;
 
+// Frame pacing (see renderFrame in xr_session.mm): each headset frame shows the page frame rendered 1 or 2 frames
+// earlier. auto picks 1 while paints reliably arrive in time, else 2; newest is the old behavior (whatever painted
+// last, so a frame repeats now and then).
+const pacingArg = process.argv.find((arg) => arg.startsWith("--frame-pacing="))?.slice("--frame-pacing=".length) ?? "auto";
+const framePacing = ({ auto: 0, "1": 1, "2": 2, newest: -1 } as Record<string, number>)[pacingArg] ?? 0;
+// At one frame back, the longest wait (ms) for a late paint; capped at 0.4 display periods.
+const paintWaitArg = process.argv.find((arg) => arg.startsWith("--paint-wait-ms="));
+const paintWaitMs = paintWaitArg ? Math.max(0, Number(paintWaitArg.slice("--paint-wait-ms=".length)) || 0) : 3;
+
 // Render resolution relative to the runtime's recommended size, on top of the page's own framebufferScaleFactor
-// (WILSON's "VR Quality" slider). The product is clamped to 0.1..1.
+// (WILSON's "VR Quality" slider). Above 1 supersamples: the swapchains are made that much larger. The product is
+// clamped to 0.1..max(1, this); 2 is the runtime's maximum on Quest 3.
 const scaleArg = process.argv.find((arg) => arg.startsWith("--resolution-scale="));
-const renderScale = Math.min(1, Math.max(0.1, scaleArg ? Number(scaleArg.slice("--resolution-scale=".length)) || 1 : 1));
+const renderScale = Math.min(2, Math.max(0.1, scaleArg ? Number(scaleArg.slice("--resolution-scale=".length)) || 1 : 1));
 
 const urlArg = process.argv.find((arg) => arg.startsWith("--url="))?.slice("--url=".length);
 let contentUrl = urlArg ? resolveUrl(urlArg) : saved.lastUrl ?? defaultUrl;
@@ -530,14 +544,18 @@ app.whenReady().then(() =>
 		log(`auto Enter VR ${autoEnter ? "on" : "off (--auto-enter turns it on)"}`);
 		addon.setPipelineLatency(pipelineLatency);
 		addon.setMaxFramesInFlight(maxFramesInFlight);
+		addon.setPaintWait(paintWaitMs);
+		addon.setFramePacing(framePacing);
+		addon.setSwapchainScale(renderScale);
 		if (process.argv.includes("--debug-fake-views"))
 		{
 			addon.setDebugFakeViews(true);
 			log("DEBUG: --debug-fake-views: synthetic page views while the headset's are invalid");
 		}
 
-		log(`pipeline latency ${pipelineLatency} display periods (page views are predicted this far past each frame's display time; --pipeline-latency=N)`);
+		log(`pipeline latency ${pipelineLatency < 0 ? "auto (mean frame age)" : pipelineLatency} display periods (page views are predicted this far past each frame's display time; --pipeline-latency=N)`);
 		log(`resolution scale ${renderScale} (times the page's framebufferScaleFactor; --resolution-scale=N)`);
+		log(`frame pacing ${["newest", "auto", "1 frame back", "2 frames back"][framePacing + 1]} (--frame-pacing=auto|1|2|newest), paint wait up to ${paintWaitMs} ms at 1 frame back (--paint-wait-ms=N)`);
 		log(`max frames in flight ${maxFramesInFlight === 0 ? "unlimited" : maxFramesInFlight} (new poses wait while the page is this many frames behind; --max-frames-in-flight=N)`);
 		if (noXr)
 		{

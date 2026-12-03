@@ -72,6 +72,8 @@ function takeOverCanvas(canvas: HTMLCanvasElement): void
 }
 
 // Each frame: undo any resize or move the page made since the last one.
+let drawingBufferChecked = "";
+
 function keepCanvas(): void
 {
 	if (!canvasRestore)
@@ -104,6 +106,18 @@ function keepCanvas(): void
 	if (changes.length > 0 && canvasFixups++ < 5)
 	{
 		log(`the page changed the canvas (${changes.join(", ")}); put back`);
+	}
+
+	// Chromium caps a WebGL drawing buffer's area and scales a larger canvas, which breaks the frame id tag.
+	const gl = baseLayer()?.context;
+	const drawing = gl ? `${gl.drawingBufferWidth}x${gl.drawingBufferHeight}` : "";
+	if (gl && drawing !== drawingBufferChecked)
+	{
+		drawingBufferChecked = drawing;
+		if (gl.drawingBufferWidth !== width || gl.drawingBufferHeight !== height)
+		{
+			log(`WARNING: WebGL drawing buffer is ${drawing}, smaller than the ${width}x${height} canvas (Chromium's size limit); frames can't be matched to their poses. Use a lower --resolution-scale.`);
+		}
 	}
 }
 
@@ -155,7 +169,8 @@ let swapchain: XRHostSwapchain | null = null;
 function applyRenderSize(pageScale: number, force = false): void
 {
 	const requested = pageScale > 0 ? pageScale : 1;
-	const scale = Math.min(1, Math.max(0.1, requested * bridge.renderScale));
+	// The swapchain is max(1, Tidepool scale) times the recommended size.
+	const scale = Math.min(Math.max(1, bridge.renderScale), Math.max(0.1, requested * bridge.renderScale));
 	const eye = Math.round(eyeWidth * scale);
 	const newWidth = eye * 2;
 	const newHeight = Math.round(eyeHeight * scale);

@@ -30,6 +30,8 @@ struct SurfaceFrame
 	uint64_t seq = 0;               // 1, 2, 3... in arrival order
 	uint64_t frameCount = 0;        // Electron's metadata.frameCount
 	std::chrono::steady_clock::time_point arrived;
+	bool tagged = false;            // tag: the page frame id stamped into it (low 32 bits)
+	uint64_t tag = 0;
 };
 
 // Any thread (the JS thread, from the paint handler). Retains the surface; keeps at most 3, dropping the oldest.
@@ -37,8 +39,22 @@ void surfacePush(IOSurfaceRef surface, uint64_t frameCount);
 
 // OpenXR thread. The newest pushed surface (fresh = true), or the last one again if nothing new arrived
 // (fresh = false). Older ones are released. Returns false if no surface has arrived yet.
-bool surfaceAcquire(SurfaceFrame& out, bool& fresh);
+// With maxTag, the newest surface tagged maxTag or earlier instead; newer ones stay queued for later frames
+// (untagged surfaces, such as a 2D page, are taken as without maxTag).
+bool surfaceAcquire(SurfaceFrame& out, bool& fresh, const uint32_t* maxTag = nullptr);
 
+// A tagged surface's arrival (tag = low 32 bits of the page frame id).
+struct SurfaceArrival
+{
+	uint64_t tag = 0;
+	std::chrono::steady_clock::time_point arrived;
+};
+
+// OpenXR thread: tagged surfaces pushed since the last call, oldest first.
+void surfaceTakeArrivals(std::vector<SurfaceArrival>& out);
+// OpenXR thread: waits until the newest pushed surface carries tag (low 32 bits) or a later one, or until deadline.
+// Returns true if it does.
+bool surfaceWaitForTag(uint32_t tag, std::chrono::steady_clock::time_point deadline);
 // Total surfaces pushed so far.
 uint64_t surfacePushCount();
 

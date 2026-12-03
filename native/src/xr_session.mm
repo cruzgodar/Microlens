@@ -31,8 +31,10 @@ namespace
 	struct Eye
 	{
 		XrSwapchain swapchain = XR_NULL_HANDLE;
-		int32_t width = 0;
+		int32_t width = 0;  // swapchain size: the recommended size times the swapchain scale
 		int32_t height = 0;
+		int32_t recommendedWidth = 0;
+		int32_t recommendedHeight = 0;
 		std::vector<id<MTLTexture>> images;
 		id<MTLTexture> depth = nil;
 	};
@@ -44,6 +46,7 @@ namespace
 		uint64_t id = 0;
 		XrSpace space = XR_NULL_HANDLE;
 		XrView views[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } };
+		std::chrono::steady_clock::time_point sentAt;
 	};
 
 	const size_t sentPoseCount = 16;
@@ -77,6 +80,9 @@ namespace
 		// Backpressure: ids sent to the page that it hasn't painted yet (by the newest frame id tag read back).
 		std::deque<uint64_t> inFlight;
 		uint64_t lastPaintedId = 0;
+		std::vector<SurfaceArrival> arrivals;
+		int targetAge = 2;   // frame pacing: each frame shows the page frame rendered this many frames earlier
+		int goodSeconds = 0; // consecutive seconds in which every paint arrived early enough for targetAge 1
 		Clock::time_point lastTagAt {};
 		PFN_xrConvertTimespecTimeToTimeKHR toXrTime = nullptr;
 		Clock::time_point lastPoseEmit {};
@@ -110,6 +116,15 @@ namespace
 		uint64_t handTracked[2] = {};   // ...and both grip and aim located
 		double windowWaitMs = 0;
 		XrTime lastDisplayTime = 0;
+		uint64_t paintDelays = 0;       // tagged paints matched to the pose message they rendered
+		double paintDelaySum = 0;       // ...sum of (paint arrival - pose sent), ms
+		double paintDelayMax = 0;
+		uint64_t paintDelayLate = 0;    // ...arriving more than one display period after their pose
+		uint64_t paintLateForAge1 = 0;  // ...arriving too late for target age 1 (with half the wait to spare)
+		uint64_t framesAtAge1 = 0;      // frames paced at target age 1
+		uint64_t paintWaits = 0;        // ...that waited for their paint
+		double paintWaitMs = 0;         // ...total time waited
+		uint64_t paintMisses = 0;       // ...whose paint hadn't arrived by the end of the wait
 	};
 
 	std::mutex g_mutex; // guards g_stats
@@ -119,9 +134,13 @@ namespace
 	std::atomic<bool> g_running { false };
 	std::atomic<bool> g_stopRequested { false };
 	std::atomic<double> g_latencyFrames { 0.0 }; // page views are predicted this many display periods ahead
+	std::atomic<bool> g_latencyAuto { false };   // ...set each second to the mean frame age (render to display)
 	std::atomic<bool> g_fakeViews { false };     // debug: synthetic page views while the real ones are invalid
 	std::atomic<bool> g_pageXr { false };       // the page has a WebXR session (else its surface is a 2D page)
 	std::atomic<int> g_maxInFlight { 2 };        // page frames sent but not yet painted; 0 = unlimited
+	std::atomic<double> g_paintWaitMs { 3.0 };   // longest wait for a late paint at target age 1 (capped at 0.4 periods)
+	std::atomic<int> g_pacing { 0 };             // frame pacing: 0 auto, 1 or 2 fixed target age, -1 newest paint
+	std::atomic<double> g_swapchainScale { 1.0 }; // swapchains are this times the recommended size (set before start)
 	// Backpressure applies only while tagged frames keep coming back, so pages that don't render or can't be
 	// tagged still get every frame.
 	const auto tagTimeout = std::chrono::milliseconds(500);
@@ -350,11 +369,15 @@ namespace
 
 		for (int i = 0; i < 2; i++)
 		{
-			s.eyes[i].width = (int32_t)views[i].recommendedImageRectWidth;
-			s.eyes[i].height = (int32_t)views[i].recommendedImageRectHeight;
-			logf("view %d: recommended %ux%u, max %ux%u, samples %u", i, views[i].recommendedImageRectWidth,
+			Eye& eye = s.eyes[i];
+			eye.recommendedWidth = (int32_t)views[i].recommendedImageRectWidth;
+			eye.recommendedHeight = (int32_t)views[i].recommendedImageRectHeight;
+			double scale = g_swapchainScale.load();
+			eye.width = std::min((int32_t)views[i].maxImageRectWidth, (int32_t)std::ceil(eye.recommendedWidth * scale));
+			eye.height = std::min((int32_t)views[i].maxImageRectHeight, (int32_t)std::ceil(eye.recommendedHeight * scale));
+			logf("view %d: recommended %ux%u, max %ux%u, samples %u; swapchain %dx%d (scale %.2f)", i, views[i].recommendedImageRectWidth,
 				views[i].recommendedImageRectHeight, views[i].maxImageRectWidth, views[i].maxImageRectHeight,
-				views[i].recommendedSwapchainSampleCount);
+				views[i].recommendedSwapchainSampleCount, eye.width, eye.height, scale);
 		}
 
 		return true;
@@ -769,6 +792,7 @@ namespace
 		sent.space = base;
 		sent.views[0] = views[0];
 		sent.views[1] = views[1];
+		sent.sentAt = Clock::now();
 
 		emit("frame", buf);
 		c.pageFramesSent++;
@@ -803,7 +827,7 @@ namespace
 			s.sessionInfoSent = true;
 			double hz = 1e9 / (double)fs.predictedDisplayPeriod;
 			char buf[160];
-			snprintf(buf, sizeof(buf), "{\"eyeWidth\":%d,\"eyeHeight\":%d,\"refreshHz\":%.3f}", s.eyes[0].width, s.eyes[0].height, hz);
+			snprintf(buf, sizeof(buf), "{\"eyeWidth\":%d,\"eyeHeight\":%d,\"refreshHz\":%.3f}", s.eyes[0].recommendedWidth, s.eyes[0].recommendedHeight, hz);
 			logf("display period %.3f ms (%.2f Hz)", fs.predictedDisplayPeriod / 1e6, hz);
 			s.announcedHz = hz;
 			emit("session", buf);
@@ -880,10 +904,55 @@ namespace
 			bool located = check(xrLocateViews(s.session, &li, &vs, 2, &n, views), "xrLocateViews", true);
 			bool valid = located && n == 2 && (vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT);
 
+			// Frame pacing. A paint arrives about one display period after its pose, give or take a few ms, so the
+			// newest paint alternates between one and two frames old and now and then a frame repeats (a small jump
+			// when moving). Instead each frame shows the paint from a fixed number of frames back: 1 while paints
+			// reliably arrive in time (waiting briefly for a late one), else 2.
+			int pacing = g_pacing.load();
+			bool tagsLive = g_pageXr && Clock::now() - s.lastTagAt < tagTimeout;
+			int age = pacing > 0 ? pacing : s.targetAge;
+			uint64_t desired = s.frameId > (uint64_t)age ? s.frameId - age : 0;
+			double periodMs = (double)fs.predictedDisplayPeriod / 1e6;
+			double budget = std::min(g_paintWaitMs.load(), 0.4 * periodMs);
+			if (pacing >= 0 && tagsLive && age == 1)
+			{
+				c.framesAtAge1++;
+				if (desired > s.lastPaintedId)
+				{
+					Clock::time_point waitStart = Clock::now();
+					bool arrived = surfaceWaitForTag((uint32_t)desired, waitStart + std::chrono::microseconds((int64_t)(std::max(0.0, budget) * 1000)));
+					c.paintWaits++;
+					c.paintWaitMs += std::chrono::duration<double, std::milli>(Clock::now() - waitStart).count();
+					c.paintMisses += arrived ? 0 : 1;
+				}
+			}
+
+			// Pose-to-paint delay of every tagged paint since the last frame.
+			surfaceTakeArrivals(s.arrivals);
+			for (const SurfaceArrival& a : s.arrivals)
+			{
+				uint64_t id = (s.frameId & ~0xffffffffull) | a.tag;
+				if (id > s.frameId)
+				{
+					id -= 1ull << 32;
+				}
+
+				if (const SentPose* p = findSentPose(s, id))
+				{
+					double ms = std::chrono::duration<double, std::milli>(a.arrived - p->sentAt).count();
+					c.paintDelays++;
+					c.paintDelaySum += ms;
+					c.paintDelayMax = std::max(c.paintDelayMax, ms);
+					c.paintDelayLate += ms > periodMs ? 1 : 0;
+					c.paintLateForAge1 += ms > periodMs + budget / 2 ? 1 : 0;
+				}
+			}
+
 			// The newest page frame, and the pose it was rendered from (by the frame id stamped into it).
 			SurfaceFrame page;
 			bool fresh = false;
-			bool havePage = surfaceAcquire(page, fresh);
+			uint32_t maxTag = (uint32_t)desired;
+			bool havePage = surfaceAcquire(page, fresh, pacing >= 0 && tagsLive ? &maxTag : nullptr);
 			const SentPose* rendered = nullptr;
 			if (havePage && fresh)
 			{
@@ -986,8 +1055,8 @@ namespace
 							{
 								s.pageEyeSize = copied;
 								logf("page renders %lux%lu per eye (%.0f%% of the %dx%d swapchain); submitted as that imageRect",
-									(unsigned long)copied.width, (unsigned long)copied.height, 100.0 * (double)copied.width / s.eyes[0].width,
-									s.eyes[0].width, s.eyes[0].height);
+									(unsigned long)copied.width, (unsigned long)copied.height, 100.0 * (double)copied.width / s.eyes[0].recommendedWidth,
+									s.eyes[0].recommendedWidth, s.eyes[0].recommendedHeight);
 							}
 
 							c.windowPageFrames++;
@@ -1141,6 +1210,55 @@ namespace
 				(pushes - c.pushCountAtStart) / elapsed, (unsigned long long)c.windowPageFrames, (unsigned long long)c.windowStale,
 				c.windowPageFrames > 0 ? c.windowAgeMs / c.windowPageFrames : 0.0, (unsigned long long)c.pageFramesSent,
 				(unsigned long long)c.pageFramesInvalid, (unsigned long long)c.pageFramesHeld, c.inFlightMax, g_latencyFrames.load());
+		}
+
+		int pacing = g_pacing.load();
+		if (c.paintDelays > 0 || c.paintWaits > 0)
+		{
+			logf("timing: pose to paint avg %.1f ms, max %.1f ms, %llu of %llu over one period; pacing %s, target age %d; waited for the paint %llu times, avg %.2f ms, %llu missed (--paint-wait-ms=%.1f)",
+				c.paintDelays > 0 ? c.paintDelaySum / c.paintDelays : 0.0, c.paintDelayMax, (unsigned long long)c.paintDelayLate,
+				(unsigned long long)c.paintDelays, pacing == 0 ? "auto" : pacing < 0 ? "newest" : "fixed", pacing > 0 ? pacing : s.targetAge,
+				(unsigned long long)c.paintWaits, c.paintWaits > 0 ? c.paintWaitMs / c.paintWaits : 0.0, (unsigned long long)c.paintMisses,
+				g_paintWaitMs.load());
+		}
+
+		// Auto latency: predict views for when their frame is actually shown, frame age periods later.
+		if (g_latencyAuto && c.tagMatched > 0)
+		{
+			double age = (double)c.tagAgeSum / (double)c.tagMatched;
+			double previous = g_latencyFrames.load();
+			double next = std::round((previous + (age - previous) * 0.5) * 100) / 100;
+			if (std::fabs(next - previous) >= 0.25 || g_loggedOnce.insert("auto-latency").second)
+			{
+				logf("auto latency: %.2f periods (mean frame age %.2f)", next, age);
+			}
+
+			g_latencyFrames = next;
+		}
+
+		// Auto pacing: back to two frames when paints miss at one; to one after 3 s of paints all early enough.
+		if (pacing == 0 && c.windowPageFrames > 0)
+		{
+			if (s.targetAge == 1 && c.paintMisses > std::max<uint64_t>(2, c.framesAtAge1 / 50))
+			{
+				s.targetAge = 2;
+				s.goodSeconds = 0;
+				logf("pacing: %llu of %llu frames missed their paint; now showing paints two frames back",
+					(unsigned long long)c.paintMisses, (unsigned long long)c.framesAtAge1);
+			}
+
+			else if (s.targetAge == 2)
+			{
+				bool good = c.paintDelays * 10 >= c.windowFrames * 9 && c.paintLateForAge1 == 0;
+				s.goodSeconds = good ? s.goodSeconds + 1 : 0;
+				if (s.goodSeconds >= 3)
+				{
+					s.targetAge = 1;
+					s.goodSeconds = 0;
+					logf("pacing: every paint arrived within a period plus %.1f ms for 3 s; now showing paints one frame back",
+						g_paintWaitMs.load() / 2);
+				}
+			}
 		}
 
 		if (c.blackRuns > 0)
@@ -1331,7 +1449,8 @@ namespace xr
 
 	void setPipelineLatency(double frames)
 	{
-		g_latencyFrames = frames;
+		g_latencyAuto = frames < 0;
+		g_latencyFrames = frames < 0 ? 1.0 : frames;
 	}
 
 	void setDebugFakeViews(bool enabled)
@@ -1347,6 +1466,21 @@ namespace xr
 	void setMaxFramesInFlight(int frames)
 	{
 		g_maxInFlight = frames;
+	}
+
+	void setPaintWait(double ms)
+	{
+		g_paintWaitMs = ms;
+	}
+
+	void setFramePacing(int pacing)
+	{
+		g_pacing = pacing;
+	}
+
+	void setSwapchainScale(double scale)
+	{
+		g_swapchainScale = std::max(1.0, scale);
 	}
 
 	void applyHaptic(int hand, float amplitude, double durationMs)

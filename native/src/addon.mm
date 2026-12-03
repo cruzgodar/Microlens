@@ -150,6 +150,39 @@ static Napi::Value SetMaxFramesInFlight(const Napi::CallbackInfo& info)
 	return info.Env().Undefined();
 }
 
+// setPaintWait(ms)
+static Napi::Value SetPaintWait(const Napi::CallbackInfo& info)
+{
+	if (info.Length() > 0 && info[0].IsNumber())
+	{
+		xr::setPaintWait(info[0].As<Napi::Number>().DoubleValue());
+	}
+
+	return info.Env().Undefined();
+}
+
+// setFramePacing(0 auto | 1 | 2 | -1 newest)
+static Napi::Value SetFramePacing(const Napi::CallbackInfo& info)
+{
+	if (info.Length() > 0 && info[0].IsNumber())
+	{
+		xr::setFramePacing(info[0].As<Napi::Number>().Int32Value());
+	}
+
+	return info.Env().Undefined();
+}
+
+// setSwapchainScale(scale)
+static Napi::Value SetSwapchainScale(const Napi::CallbackInfo& info)
+{
+	if (info.Length() > 0 && info[0].IsNumber())
+	{
+		xr::setSwapchainScale(info[0].As<Napi::Number>().DoubleValue());
+	}
+
+	return info.Env().Undefined();
+}
+
 static Napi::Value SetPageXrActive(const Napi::CallbackInfo& info)
 {
 	xr::setPageXrActive(info.Length() > 0 && info[0].ToBoolean().Value());
@@ -352,6 +385,9 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("setDebugFakeViews", Napi::Function::New(env, SetDebugFakeViews));
 	exports.Set("setMaxFramesInFlight", Napi::Function::New(env, SetMaxFramesInFlight));
 	exports.Set("setPageXrActive", Napi::Function::New(env, SetPageXrActive));
+	exports.Set("setPaintWait", Napi::Function::New(env, SetPaintWait));
+	exports.Set("setSwapchainScale", Napi::Function::New(env, SetSwapchainScale));
+	exports.Set("setFramePacing", Napi::Function::New(env, SetFramePacing));
 	exports.Set("pageViewAttach", Napi::Function::New(env, PageViewAttach));
 	exports.Set("pageViewSetFrame", Napi::Function::New(env, PageViewSetFrame));
 	exports.Set("pageViewShow", Napi::Function::New(env, PageViewShow));

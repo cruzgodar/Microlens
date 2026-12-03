@@ -44,7 +44,8 @@ namespace xr
 	// Stops and joins the thread. Blocks; only for addon teardown.
 	void shutdown();
 
-	// Page views are located this many display periods past each frame's predicted display time.
+	// Page views are located this many display periods past each frame's predicted display time. Negative: auto,
+	// the running mean frame age (so views are predicted for when their frame is shown).
 	void setPipelineLatency(double frames);
 
 	// Debug: while the real views are invalid (headset asleep), send synthetic page views instead of none.
@@ -52,6 +53,17 @@ namespace xr
 
 	// Page frames that may be sent but not yet painted before new poses are held back (0 = unlimited).
 	void setMaxFramesInFlight(int frames);
+
+	// Frame pacing: 0 auto (show the page frame from 1 or 2 frames back, whichever arrives reliably), 1 or 2 fixed,
+	// -1 the newest paint (no pacing).
+	void setFramePacing(int pacing);
+
+	// At target age 1, the longest time (ms) a frame waits for a late paint (capped at 0.4 display periods).
+	void setPaintWait(double ms);
+
+	// Swapchains are created at this times the recommended size (at least 1, at most the runtime's maximum), so the
+	// page can render above 100%. Takes effect at the next start.
+	void setSwapchainScale(double scale);
 
 	// Whether the page has a WebXR session. Without one its surface is a 2D page, so the headset shows the test
 	// scene instead.

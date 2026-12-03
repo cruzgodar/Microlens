@@ -1,0 +1,77 @@
+# Phase 6 notes: performance
+
+All numbers: Quest 3 on WiVRn at **120 Hz** (3096x3243 recommended per eye), headset connected but not worn
+(`--debug-fake-views`), `--auto-enter`, mean over the steady seconds of a 25–40 s run. "Stale" = headset frames
+that showed the same page image as the frame before. "Frame age" = headset frames between sending a pose and
+showing the image rendered from it.
+
+## Starting point (before Phase 6)
+
+Paints already arrive at the full 120/s, yet 22–32 frames/s are stale. Each paint arrives about one period after its
+pose (8 ms, give or take 2–3 ms), so it lands right around the moment the OpenXR thread picks up the newest image:
+some frames find two new paints (one is skipped), the next none (stale). A repeated frame is invisible when turning
+(WiVRn reprojects rotation) and a small jump when moving (it doesn't reproject translation): the "occasional small
+jitters" from Checkpoint 3.4.
+
+## 1. Frame pacing (new, default `--frame-pacing=auto`)
+
+- New timing log line each second: pose-to-paint delay (avg, max, how many over one period) and the pacing state.
+- **Waiting for the expected paint** (OpenXR thread blocks up to a few ms for it) works when the phase is
+  favorable, but fights WiVRn's frame pacing otherwise: a longer frame makes WiVRn wake Tidepool earlier, so the paint
+  is even later relative to the pose (xrWaitFrame fell from 6 to 1.7 ms, pose to paint grew to 13 ms, 90 missed/s).
+- **Restarting Chromium's frame clock** with `setFrameRate` at a chosen phase doesn't help: pose to paint never goes
+  below about one period, because Chromium paints the frame after the one it renders in. Reverted.
+- **What works: a fixed frame age.** The paint ring is now selected by frame id tag: each headset frame shows the
+  paint whose pose was sent exactly N frames earlier (newer paints wait in the ring for the next frames).
+  - Auto: start at N = 2. Switch to N = 1 (with a wait of up to `--paint-wait-ms`, default 3, capped at 0.4 periods)
+    after 3 s in which every paint arrived within a period + 1.5 ms. Back to 2 when more than 2% of frames miss.
+  - `--frame-pacing=1|2` fixes N; `--frame-pacing=newest` is the old behavior.
+- Fixed N = 1 is unsafe: on mandelbulb it fell into the feedback loop above (60 paints/s, 92 missed/s).
+- Cost: frame age 2 means 16.7 ms from pose to display at 120 Hz, against 10–12.5 ms on average before (age
+  1.2–1.5), i.e. about 4–7 ms more, in exchange for no repeated frames. Every frame is still submitted with the pose
+  it was rendered from.
+
+## 2. Resolution scale
+
+- `--resolution-scale` now goes above 1 (supersampling): the swapchains are created that much larger (up to the
+  runtime's 2x maximum) and the page renders into them, submitted as the imageRect.
+- **Chromium caps a WebGL drawing buffer at about 33.5 Mpx** (2^25) and scales a larger canvas, which scrambles the
+  frame id tag: frames can't be matched to poses and the headset shows nothing. At 120 Hz on Quest 3 that's above
+  ~1.27 (1.3 → 8050x4216 canvas, 7959x4168 drawing buffer). The page glue now logs a warning when this happens.
+- Mandelbulb: 0.5 and 1.0 at 120 paints/s; 1.2 (3716x3892 per eye) at 120 paints/s; 1.25 drops to 60 paints/s (the
+  page's own limit).
+
+## 3. Chromium flags (mandelbulb, auto pacing)
+
+| | pose to paint avg / max | frame age | stale/s | notes |
+|---|---|---|---|---|
+| none | 7.9 / 11.0 ms | 2.00 | 0.0 | |
+| `--disable-gpu-vsync` | 12.6 / 14.6 ms | 2.00 | 0.1 | worse |
+| `--enable-gpu-rasterization` | 8.7 / 10.3 ms | 2.00 | 0.0 | no change |
+| `--disable-frame-rate-limit` | 7.5–7.9 / 9.0–9.4 ms | 1.00 | 0.0–0.1 | breaks 2D pages |
+
+`--disable-frame-rate-limit` tightens paint timing enough for auto pacing to hold one frame back (pose-cube: age
+1.24, one fallback to 2 in 27 s). But an animated 2D page (heavy-shader, `--no-xr`) drops from 90 to 0.3–0.5
+paints/s, so applets wouldn't animate in the browser window. It's process-wide, set at launch; not a default.
+Passing it on the command line still works for VR-only sessions.
+
+## 4. Pipeline latency
+
+- `--pipeline-latency=auto`: each second, the latency moves halfway to the mean frame age, so views are predicted for
+  the time their frame is actually shown. With auto pacing at age 2 it settles at 2.00 within a few seconds.
+- Default stays 0 (the user's preference at Checkpoint 3.3, when frame age was 1–2).
+
+## Summary (120 Hz)
+
+| | pose-cube stale/s | pose-cube age | mandelbulb stale/s | mandelbulb age |
+|---|---|---|---|---|
+| before (`--frame-pacing=newest`) | 23.2 | 1.22 | 22.5–32.2 | 1.39–1.52 |
+| auto pacing (new default) | 0.1 | 1.97 | 0.0 | 2.00 |
+| auto + `--disable-frame-rate-limit` | 1.3 | 1.24 | 0.0–0.1 | 1.00 |
+
+## Seen during testing
+
+- One run (08:19, default settings) stalled after Enter VR: the page painted once at the VR size and then stopped (0.1
+  paints/s). Not reproduced in ~15 other runs; cause unknown.
+- 08:39: the headset dropped off USB (session went to SYNCHRONIZED, `adb devices` empty). When Tidepool quit, the
+  WiVRn dashboard crashed the known way (`QProcess::readAllStandardOutput`, see phase3.md).
