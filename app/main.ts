@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { BrowseSize, ContentWindow, createContentWindow, SessionInfo, SurfaceInfo } from "./content";
+import { prepareHeadset } from "./headset";
 import { log, logFilePath } from "./log";
 import { createShellWindow, Shell } from "./shell";
 import type { PageArea, ShellState } from "./shell-protocol";
@@ -529,10 +530,15 @@ function requestQuit(reason: string): void
 	}, stopTimeoutMs).unref();
 }
 
-app.whenReady().then(() =>
+app.whenReady().then(async () =>
 {
 	try
 	{
+		if (!noXr)
+		{
+			await prepareHeadset();
+		}
+
 		if (!checkEnvironment() && !noXr)
 		{
 			log("no usable OpenXR runtime, quitting");

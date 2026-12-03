@@ -39,9 +39,15 @@
 					"-Wno-missing-field-initializers"
 				],
 				"OTHER_LDFLAGS": [
-					"-Wl,-rpath,<(openxr_dir)/lib"
+					"-Wl,-rpath,@loader_path"
 				]
 			},
+			"copies": [
+				{
+					"destination": "<(PRODUCT_DIR)",
+					"files": ["<(openxr_dir)/lib/libopenxr_loader.dylib"]
+				}
+			],
 			"target_conditions": [
 				[
 					"OS==\"mac\"",

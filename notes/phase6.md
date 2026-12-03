@@ -193,3 +193,24 @@ Standalone test (Electron 45.5, 6192x3243 WebGL2 canvas, `preserveDrawingBuffer:
   windows created by main are separate processes that can't share a canvas; one window paints one viewport, so the
   page's layout can't sit beside the headset image without the page laying out at the combined size.
 - So this needs Electron to create window.open children with an offscreen view (a patched Electron build).
+
+## Phase 6 signed off (2026-12-03)
+
+Defaults at sign-off: frame pacing auto, pipeline latency 0, resolution scale 1.5 (with WiVRn's render resolution
+at 100%), refresh rate left to the headset.
+
+# Tidepool.app (2026-12-03)
+
+- `scripts/package.sh` (`npm run package`) builds `out/Tidepool-darwin-arm64/Tidepool.app` with
+  @electron/packager 20.3.0: arm64, bundle id `local.tidepool`, ad-hoc signed (this Mac only; no Developer ID or
+  notarization, which Plan.md leaves out). Default Electron icon.
+- Contents: dist bundles, app/shell.html, test-pages, and the addon with its OpenXR loader, unpacked beside the
+  asar (the addon now finds the loader by `@loader_path`; the build copies it next to the addon). No node_modules:
+  esbuild bundles every dependency. 254 MB, almost all Electron.
+- What run.sh did before Tidepool starts (WiVRn running, adb reverse, start the headset's WiVRn client) is now in
+  the app (app/headset.ts), so the double-clicked app does it too; adb is also looked for in /opt/homebrew/bin,
+  /usr/local/bin and the Android SDK, since Finder gives apps a minimal PATH. None of it is fatal (WiVRn can use
+  Wi-Fi). run.sh now only checks the build and starts Electron.
+- The packaged app logs to ~/Library/Logs/tidepool/; runs from the source tree still log to logs/.
+- Tested by launching the app's binary with a Finder-like environment (`env -i`, minimal PATH): adb found, addon
+  loaded, pose-cube entered VR at 120 paints/s, clean quit.

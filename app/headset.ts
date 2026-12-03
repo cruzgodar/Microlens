@@ -1,0 +1,112 @@
+// Gets the headset ready before OpenXR starts: WiVRn's server running, and over USB, the Quest's WiVRn client pointed
+// at it (adb reverse, then start the client). Nothing here is fatal: WiVRn can also connect over Wi-Fi.
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { log } from "./log";
+
+const run = promisify(execFile);
+
+async function serverRunning(): Promise<boolean>
+{
+	try
+	{
+		await run("/usr/bin/pgrep", ["-x", "wivrn-server"]);
+		return true;
+	}
+
+	catch
+	{
+		return false;
+	}
+}
+
+// Apps opened from Finder get a minimal PATH, so look in the usual install places too.
+function findAdb(): string | undefined
+{
+	const dirs = [
+		...(process.env.PATH ?? "").split(":"),
+		"/opt/homebrew/bin",
+		"/usr/local/bin",
+		path.join(os.homedir(), "Library", "Android", "sdk", "platform-tools"),
+	];
+	return dirs.map((dir) => path.join(dir, "adb")).find((file) => isExecutable(file));
+}
+
+function isExecutable(file: string): boolean
+{
+	try
+	{
+		fs.accessSync(file, fs.constants.X_OK);
+		return true;
+	}
+
+	catch
+	{
+		return false;
+	}
+}
+
+export async function prepareHeadset(): Promise<void>
+{
+	if (!await serverRunning())
+	{
+		log("starting WiVRn...");
+		try
+		{
+			await run("/usr/bin/open", ["-g", "-a", "WiVRn"]);
+		}
+
+		catch (error)
+		{
+			log(`couldn't open WiVRn.app: ${String(error)}`);
+		}
+
+		for (let i = 0; i < 30 && !await serverRunning(); i++)
+		{
+			await new Promise((resolve) => setTimeout(resolve, 500));
+		}
+
+		// Give the server a moment to publish its socket.
+		await new Promise((resolve) => setTimeout(resolve, 1000));
+	}
+
+	log(`WiVRn server ${await serverRunning() ? "running" : "NOT running (open WiVRn.app)"}`);
+
+	const adb = findAdb();
+	if (!adb)
+	{
+		log("adb not found (brew install android-platform-tools); skipping the USB connection");
+		return;
+	}
+
+	try
+	{
+		const { stdout } = await run(adb, ["get-state"], { timeout: 5000 });
+		if (stdout.trim() !== "device")
+		{
+			throw new Error(stdout.trim());
+		}
+	}
+
+	catch
+	{
+		log("Quest not connected over USB (plug it in and allow USB debugging); WiVRn can still connect over Wi-Fi");
+		return;
+	}
+
+	try
+	{
+		await run(adb, ["reverse", "tcp:9757", "tcp:9757"], { timeout: 5000 });
+		log("adb reverse tcp:9757 (WiVRn) ok");
+		await run(adb, ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "wivrn+tcp://localhost", "org.meumeu.wivrn.github"], { timeout: 5000 });
+		log("WiVRn client started on the headset");
+	}
+
+	catch (error)
+	{
+		log(`USB setup failed: ${String(error)}`);
+	}
+}

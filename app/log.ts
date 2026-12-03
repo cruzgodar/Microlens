@@ -1,8 +1,9 @@
-// Logs to the terminal and to logs/run-<timestamp>.txt.
+// Logs to the terminal and to logs/run-<timestamp>.txt (~/Library/Logs/tidepool/ in the packaged app).
+import { app } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 
-const logDir = path.join(__dirname, "..", "logs");
+const logDir = app.isPackaged ? app.getPath("logs") : path.join(__dirname, "..", "logs");
 
 function pad(n: number, width = 2): string
 {
