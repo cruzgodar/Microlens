@@ -61,6 +61,9 @@ namespace xr
 	// At target age 1, the longest time (ms) a frame waits for a late paint (capped at 0.4 display periods).
 	void setPaintWait(double ms);
 
+	// Headset refresh rate to request at the next start (the nearest one it offers; 0 = leave it).
+	void setRefreshRate(double hz);
+
 	// Swapchains are created at this times the recommended size (at least 1, at most the runtime's maximum), so the
 	// page can render above 100%. Takes effect at the next start.
 	void setSwapchainScale(double scale);

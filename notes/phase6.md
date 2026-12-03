@@ -75,3 +75,16 @@ Passing it on the command line still works for VR-only sessions.
   paints/s). Not reproduced in ~15 other runs; cause unknown.
 - 08:39: the headset dropped off USB (session went to SYNCHRONIZED, `adb devices` empty). When Tidepool quit, the
   WiVRn dashboard crashed the known way (`QProcess::readAllStandardOutput`, see phase3.md).
+
+## Checkpoint 6.1 feedback (2026-12-03): "still substantial side-to-side jitter"
+
+- The user's runs (logs/run-20261203-1126*, 1127*, mandelbulb, headset worn): the page paints only **~60/s** (47–61)
+  at 120 Hz, so 60–74 frames/s repeat whatever the pacing. With `--debug-fake-views` (headset not worn, fixed pose
+  looking down -Z) the same page paints 120/s, so the difference is the real view (and possibly WiVRn's encoder
+  running while worn). A steady 60.0 looks like a GPU-bound page snapping to every other vsync.
+- With `--pipeline-latency=auto` the latency climbed to ~4 periods (mean frame age 3–4), predicting ~33 ms ahead.
+- Added `--refresh-rate=N` (XR_FB_display_refresh_rate, which WiVRn offers: 72, 80, 90, 120 Hz). The content frame rate
+  follows the display period on its own. In bench runs with the headset not worn the request succeeds but the rate
+  stays 120 Hz; untested while worn. Rate change events are logged.
+- New log warning after 3 s of the page painting below 90% of the display rate.
+- The first three runs of the session (11:25) never entered VR.

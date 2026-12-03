@@ -91,6 +91,7 @@ interface Addon
 	setPaintWait(ms: number): void;
 	setFramePacing(pacing: number): void;
 	setSwapchainScale(scale: number): void;
+	setRefreshRate(hz: number): void;
 	setDebugFakeViews(enabled: boolean): void;
 	inspectSurface(handle: Buffer): SurfaceInfo;
 	submitSurface(handle: Buffer, frameCount: number): void;
@@ -195,6 +196,9 @@ const paintWaitMs = paintWaitArg ? Math.max(0, Number(paintWaitArg.slice("--pain
 // clamped to 0.1..max(1, this); 2 is the runtime's maximum on Quest 3.
 const scaleArg = process.argv.find((arg) => arg.startsWith("--resolution-scale="));
 const renderScale = Math.min(2, Math.max(0.1, scaleArg ? Number(scaleArg.slice("--resolution-scale=".length)) || 1 : 1));
+// Headset refresh rate to request (the nearest one it offers); 0 leaves it to the headset.
+const refreshArg = process.argv.find((arg) => arg.startsWith("--refresh-rate="));
+const refreshRate = refreshArg ? Math.max(0, Number(refreshArg.slice("--refresh-rate=".length)) || 0) : 0;
 
 const urlArg = process.argv.find((arg) => arg.startsWith("--url="))?.slice("--url=".length);
 let contentUrl = urlArg ? resolveUrl(urlArg) : saved.lastUrl ?? defaultUrl;
@@ -547,6 +551,7 @@ app.whenReady().then(() =>
 		addon.setPaintWait(paintWaitMs);
 		addon.setFramePacing(framePacing);
 		addon.setSwapchainScale(renderScale);
+		addon.setRefreshRate(refreshRate);
 		if (process.argv.includes("--debug-fake-views"))
 		{
 			addon.setDebugFakeViews(true);

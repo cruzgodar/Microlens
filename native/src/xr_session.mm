@@ -85,6 +85,9 @@ namespace
 		int goodSeconds = 0; // consecutive seconds in which every paint arrived early enough for targetAge 1
 		Clock::time_point lastTagAt {};
 		PFN_xrConvertTimespecTimeToTimeKHR toXrTime = nullptr;
+		bool haveRefreshRate = false;
+		int slowPageSeconds = 0; // consecutive seconds the page painted well below the display rate
+		bool slowPageWarned = false;
 		Clock::time_point lastPoseEmit {};
 		XrSessionState state = XR_SESSION_STATE_UNKNOWN;
 		bool sessionRunning = false;
@@ -140,6 +143,7 @@ namespace
 	std::atomic<int> g_maxInFlight { 2 };        // page frames sent but not yet painted; 0 = unlimited
 	std::atomic<double> g_paintWaitMs { 3.0 };   // longest wait for a late paint at target age 1 (capped at 0.4 periods)
 	std::atomic<int> g_pacing { 0 };             // frame pacing: 0 auto, 1 or 2 fixed target age, -1 newest paint
+	std::atomic<double> g_refreshRate { 0.0 };    // headset refresh rate to request (0 = leave it; set before start)
 	std::atomic<double> g_swapchainScale { 1.0 }; // swapchains are this times the recommended size (set before start)
 	// Backpressure applies only while tagged frames keep coming back, so pages that don't render or can't be
 	// tagged still get every frame.
@@ -236,12 +240,23 @@ namespace
 		bool haveMetal = false;
 		bool haveDebug = false;
 		bool haveTimespec = false;
+		bool haveRefresh = false;
 		for (const XrExtensionProperties& p : props)
 		{
 			haveMetal |= strcmp(p.extensionName, XR_KHR_METAL_ENABLE_EXTENSION_NAME) == 0;
 			haveDebug |= strcmp(p.extensionName, XR_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0;
 			haveTimespec |= strcmp(p.extensionName, XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME) == 0;
+			haveRefresh |= strcmp(p.extensionName, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME) == 0;
 		}
+
+		std::string extList;
+		for (const XrExtensionProperties& p : props)
+		{
+			extList += extList.empty() ? "" : " ";
+			extList += p.extensionName;
+		}
+
+		logf("runtime extensions: %s", extList.c_str());
 
 		if (!haveMetal)
 		{
@@ -260,6 +275,13 @@ namespace
 		{
 			extensions.push_back(XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME);
 		}
+
+		if (haveRefresh)
+		{
+			extensions.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+		}
+
+		s.haveRefreshRate = haveRefresh;
 
 		XrInstanceCreateInfo info { XR_TYPE_INSTANCE_CREATE_INFO };
 		strncpy(info.applicationInfo.applicationName, "tidepool", XR_MAX_APPLICATION_NAME_SIZE);
@@ -381,6 +403,57 @@ namespace
 		}
 
 		return true;
+	}
+
+	// Logs the headset's refresh rates and requests --refresh-rate (the nearest one the headset offers).
+	void requestRefreshRate(Session& s)
+	{
+		if (!s.haveRefreshRate)
+		{
+			logf("runtime lacks %s; refresh rate stays the headset's choice", XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+			return;
+		}
+
+		PFN_xrEnumerateDisplayRefreshRatesFB enumerate = nullptr;
+		PFN_xrGetDisplayRefreshRateFB get = nullptr;
+		PFN_xrRequestDisplayRefreshRateFB request = nullptr;
+		xrGetInstanceProcAddr(s.instance, "xrEnumerateDisplayRefreshRatesFB", (PFN_xrVoidFunction*)&enumerate);
+		xrGetInstanceProcAddr(s.instance, "xrGetDisplayRefreshRateFB", (PFN_xrVoidFunction*)&get);
+		xrGetInstanceProcAddr(s.instance, "xrRequestDisplayRefreshRateFB", (PFN_xrVoidFunction*)&request);
+		if (!enumerate || !get || !request)
+		{
+			return;
+		}
+
+		uint32_t count = 0;
+		check(enumerate(s.session, 0, &count, nullptr), "xrEnumerateDisplayRefreshRatesFB");
+		std::vector<float> rates(count);
+		enumerate(s.session, count, &count, rates.data());
+		float current = 0;
+		get(s.session, &current);
+		std::string list;
+		for (float r : rates)
+		{
+			list += (list.empty() ? "" : ", ") + std::to_string((int)std::lround(r));
+		}
+
+		double wanted = g_refreshRate.load();
+		logf("headset refresh rates %s Hz, now %.0f Hz%s", list.c_str(), current, wanted > 0 ? "" : " (--refresh-rate=N picks one)");
+		if (wanted <= 0 || rates.empty())
+		{
+			return;
+		}
+
+		float best = rates[0];
+		for (float r : rates)
+		{
+			best = std::fabs(r - wanted) < std::fabs(best - wanted) ? r : best;
+		}
+
+		if (check(request(s.session, best), "xrRequestDisplayRefreshRateFB"))
+		{
+			logf("requested %.0f Hz (--refresh-rate=%g)", best, wanted);
+		}
 	}
 
 	bool createSession(Session& s)
@@ -518,7 +591,13 @@ namespace
 		XrEventDataBuffer ev { XR_TYPE_EVENT_DATA_BUFFER };
 		while (xrPollEvent(s.instance, &ev) == XR_SUCCESS)
 		{
-			if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED)
+			if (ev.type == XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB)
+			{
+				auto* e = reinterpret_cast<XrEventDataDisplayRefreshRateChangedFB*>(&ev);
+				logf("headset refresh rate changed from %.0f to %.0f Hz", e->fromDisplayRefreshRate, e->toDisplayRefreshRate);
+			}
+
+			else if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED)
 			{
 				auto* e = reinterpret_cast<XrEventDataSessionStateChanged*>(&ev);
 				std::string name = sessionStateString(e->state);
@@ -532,6 +611,10 @@ namespace
 					XrSessionBeginInfo bi { XR_TYPE_SESSION_BEGIN_INFO };
 					bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
 					s.sessionRunning = check(xrBeginSession(s.session, &bi), "xrBeginSession");
+					if (s.sessionRunning)
+					{
+						requestRefreshRate(s);
+					}
 				}
 
 				else if (e->state == XR_SESSION_STATE_STOPPING)
@@ -1212,6 +1295,19 @@ namespace
 				(unsigned long long)c.pageFramesInvalid, (unsigned long long)c.pageFramesHeld, c.inFlightMax, g_latencyFrames.load());
 		}
 
+		// A page painting well below the display rate repeats frames however they're paced: a small jump each time
+		// when moving, since WiVRn only corrects rotation.
+		double paintRate = (pushes - c.pushCountAtStart) / elapsed;
+		double displayRate = s.announcedHz > 0 ? s.announcedHz : 0.0;
+		bool slow = g_pageXr && c.windowPageFrames > 0 && displayRate > 0 && paintRate < 0.9 * displayRate;
+		s.slowPageSeconds = slow ? s.slowPageSeconds + 1 : 0;
+		if (s.slowPageSeconds == 3 && !s.slowPageWarned)
+		{
+			s.slowPageWarned = true;
+			logf("WARNING: the page paints %.0f/s at %.0f Hz, so about %.0f frames/s repeat (a small jump each when moving). Lower --resolution-scale or --refresh-rate until it keeps up.",
+				paintRate, displayRate, displayRate - paintRate);
+		}
+
 		int pacing = g_pacing.load();
 		if (c.paintDelays > 0 || c.paintWaits > 0)
 		{
@@ -1476,6 +1572,11 @@ namespace xr
 	void setFramePacing(int pacing)
 	{
 		g_pacing = pacing;
+	}
+
+	void setRefreshRate(double hz)
+	{
+		g_refreshRate = hz;
 	}
 
 	void setSwapchainScale(double scale)

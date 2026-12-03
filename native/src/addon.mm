@@ -172,6 +172,17 @@ static Napi::Value SetFramePacing(const Napi::CallbackInfo& info)
 	return info.Env().Undefined();
 }
 
+// setRefreshRate(hz)
+static Napi::Value SetRefreshRate(const Napi::CallbackInfo& info)
+{
+	if (info.Length() > 0 && info[0].IsNumber())
+	{
+		xr::setRefreshRate(info[0].As<Napi::Number>().DoubleValue());
+	}
+
+	return info.Env().Undefined();
+}
+
 // setSwapchainScale(scale)
 static Napi::Value SetSwapchainScale(const Napi::CallbackInfo& info)
 {
@@ -388,6 +399,7 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("setPaintWait", Napi::Function::New(env, SetPaintWait));
 	exports.Set("setSwapchainScale", Napi::Function::New(env, SetSwapchainScale));
 	exports.Set("setFramePacing", Napi::Function::New(env, SetFramePacing));
+	exports.Set("setRefreshRate", Napi::Function::New(env, SetRefreshRate));
 	exports.Set("pageViewAttach", Napi::Function::New(env, PageViewAttach));
 	exports.Set("pageViewSetFrame", Napi::Function::New(env, PageViewSetFrame));
 	exports.Set("pageViewShow", Napi::Function::New(env, PageViewShow));
