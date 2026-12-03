@@ -98,3 +98,5 @@ Changes:
   - `--resolution-scale=N` multiplies it (clamped to 0.1..1). The window follows over a `tidepool:resize` IPC message.
   - The addon copies each half at its real size and submits that as the projection view's `imageRect`, so the compositor scales it up with no extra resample.
 - **Backpressure.** Tags are also read when a paint arrives (`surfacePush`), so a frame painted since the last acquire counts already. The default cap is now 2 (one rendering, one queued), which cuts GPU-bound latency from 3 frames to 2.
+
+Decision (user, 2026-12-02): keep resolution scale at 100% by default. 0.7 was noticeably softer, and the user prefers sharpness over frame rate on heavy applets.
