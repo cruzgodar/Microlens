@@ -18,9 +18,10 @@ const page = $<HTMLDivElement>("page");
 const placeholder = $<HTMLDivElement>("placeholder");
 const exitVr = $<HTMLButtonElement>("exit-vr");
 
-// Input goes to the page only while it's laid out for the window (not while waiting or in VR, when the window keeps
-// showing the last frame from before VR).
+// Mouse input goes to the page only while it's laid out for the window (not while waiting or in VR, when the window
+// keeps showing the last frame from before VR). Keys have no position, so they go whenever there's a page.
 let pageLive = false;
+let pageExists = false;
 
 // --- toolbar ---
 
@@ -71,7 +72,8 @@ shell.onState((state: ShellState) =>
 	headset.textContent = `headset ${state.headset.toLowerCase()}`;
 	headset.className = state.headset === "FOCUSED" ? "on" : state.headset === "VISIBLE" || state.headset === "SYNCHRONIZED" ? "warn" : "";
 
-	pageLive = !state.waiting && !state.pageInXr;
+	pageExists = !state.waiting;
+	pageLive = pageExists && !state.pageInXr;
 	placeholder.hidden = !state.waiting;
 	exitVr.hidden = !state.pageInXr;
 
@@ -239,7 +241,7 @@ function keyName(key: string): string | null
 
 page.addEventListener("keydown", (event) =>
 {
-	if (!pageLive)
+	if (!pageExists)
 	{
 		return;
 	}
@@ -265,7 +267,7 @@ page.addEventListener("keydown", (event) =>
 page.addEventListener("keyup", (event) =>
 {
 	const name = keyName(event.key);
-	if (pageLive && name)
+	if (pageExists && name)
 	{
 		event.preventDefault();
 		shell.input({ type: "keyUp", keyCode: name, modifiers: modifiers(event) });

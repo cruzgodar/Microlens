@@ -57,6 +57,20 @@ User: much better, but scrolling doesn't look like 120 fps, Exit VR does nothing
   - It looks like a 60 Hz clock inside Chromium's offscreen scroll path, not something Tidepool controls. Unresolved.
 - Mandelbulb, scrolling at 120 Hz in the user's run: 30–60 paints/s. Some of that is the page's own cost at devicePixelRatio 2 (4x the pixels of the old 1x layout).
 
+## Checkpoint 5.1 feedback, round 3 (2026-12-03)
+
+User: Exit VR works and the page stays visible, but nothing can be interacted with in VR, and keys don't get through.
+
+- **Keys** now go to the page in VR too: they carry no position, so the page's layout doesn't matter. Tested with `--no-xr` on pose-cube: after entering VR with a real click, a key typed in the window reaches the page's `keydown`.
+- **Mouse input in VR is still blocked.**
+  - In VR the page is laid out at the render size, with the canvas covering the whole window. The browser window shows a frozen frame from before VR, so a click there doesn't line up with anything on the live page.
+  - The clean fix moves the canvas to a separate offscreen output window. Then the page could keep its browsing layout and stay live in the browser window.
+  - Tried: the page opens a same-site `window.open` child and moves the canvas into it. Blocked by Electron bug electron/electron#55565 (open): an offscreen `window.open` child is never sized (`innerWidth`/`innerHeight` 0) and never paints. PR #49998 only rebinds the paint callback. Building the child with `createWindow` in the open handler gives a window that isn't offscreen. Reverted.
+  - Other options:
+    - Show the page's own layout in some frames by hiding the canvas. This costs headset frames.
+    - Size the VR window to the browsing aspect ratio and zoom to match, so the page lays out the same as in the browser. Clicks would then line up with the frozen frame, but the window still wouldn't update.
+    - Patch Electron, or wait for #55565 to be fixed.
+
 ## `scripts/run.sh` (`npm run run -- --url=...`)
 
 - Checks the WiVRn manifest and starts WiVRn.app if `wivrn-server` isn't running.
