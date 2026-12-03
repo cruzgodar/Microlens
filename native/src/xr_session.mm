@@ -88,6 +88,10 @@ namespace
 		Clock::time_point lastTagAt {};
 		PFN_xrConvertTimespecTimeToTimeKHR toXrTime = nullptr;
 		bool haveRefreshRate = false;
+		float requestedRate = 0;           // the rate --refresh-rate resolved to (0 = none)
+		int rateRetries = 0;               // consecutive seconds the headset was at another rate
+		PFN_xrGetDisplayRefreshRateFB getRate = nullptr;
+		PFN_xrRequestDisplayRefreshRateFB requestRate = nullptr;
 		uint64_t lastPredId = 0;
 		XrVector3f lastPredErr {};
 		XrVector3f lastActual {};
@@ -464,6 +468,9 @@ namespace
 		if (check(request(s.session, best), "xrRequestDisplayRefreshRateFB"))
 		{
 			logf("requested %.0f Hz (--refresh-rate=%g)", best, wanted);
+			s.requestedRate = best;
+			s.getRate = get;
+			s.requestRate = request;
 		}
 	}
 
@@ -606,6 +613,7 @@ namespace
 			{
 				auto* e = reinterpret_cast<XrEventDataDisplayRefreshRateChangedFB*>(&ev);
 				logf("headset refresh rate changed from %.0f to %.0f Hz", e->fromDisplayRefreshRate, e->toDisplayRefreshRate);
+
 			}
 
 			else if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED)
@@ -1318,6 +1326,30 @@ namespace
 		g_stats.framesSubmitted++;
 	}
 
+	// The headset goes back to its own rate when it reconnects (e.g. when it's put on), so this asks again, once a
+	// second while it differs.
+	void keepRefreshRate(Session& s)
+	{
+		float current = 0;
+		if (s.requestedRate <= 0 || !s.getRate || !XR_SUCCEEDED(s.getRate(s.session, &current)))
+		{
+			return;
+		}
+
+		if (std::fabs(current - s.requestedRate) < 0.5f)
+		{
+			s.rateRetries = 0;
+			return;
+		}
+
+		bool ok = XR_SUCCEEDED(s.requestRate(s.session, s.requestedRate));
+		if (s.rateRetries++ % 30 == 0)
+		{
+			logf("headset at %.0f Hz; asking for %.0f Hz again each second until it switches%s", current, s.requestedRate,
+				ok ? "" : " (request failed)");
+		}
+	}
+
 	void reportStats(Session& s, Counters& c)
 	{
 		double elapsed = std::chrono::duration<double>(Clock::now() - c.windowStart).count();
@@ -1389,6 +1421,8 @@ namespace
 			logf("WARNING: the page paints %.0f/s at %.0f Hz, so about %.0f frames/s repeat (a small jump each when moving). Lower --resolution-scale or --refresh-rate until it keeps up.",
 				paintRate, displayRate, displayRate - paintRate);
 		}
+
+		keepRefreshRate(s);
 
 		if (c.predN > 0)
 		{

@@ -109,3 +109,17 @@ Passing it on the command line still works for VR-only sessions.
   display time once it has passed (error avg/max, its frame-to-frame change, actual head movement per frame,
   orientation error). Needs the headset worn (synthetic views are skipped). WiVRn predicts ~90 ms ahead, so
   prediction noise in position, which its reprojection doesn't correct, is the main remaining suspect.
+
+## Round 4 (2026-12-03): "all three jitter equally" (test scene, pose-cube, mandelbulb)
+
+- The native test scene jitters too, so the cause is downstream of Tidepool. **WiVRn's server log**
+  (~/Library/Logs/WiVRn/wivrn-server.log) shows it: VideoToolbox HEVC 10-bit, 2 streams of 2176x2304, encode p50 ~12 ms
+  per frame even for pose-cube (1.3 Mbit/s), so it encodes only **74–77 frames/s** of the 120 Tidepool submits.
+  Its headset stats agree: "repeated 458, skipped 23" per 10 s (~46 repeated frames/s). The headset reprojects
+  repeats for rotation only, so moving side to side jitters in every app.
+- Head prediction (new log line) while moving ~6 mm/frame: position error avg 5–7 mm (mostly lag), changing by avg
+  ~0.6 mm, max ~2.4 mm frame to frame; small next to a repeated frame's 6 mm.
+- `--refresh-rate` is reset by the headset when it reconnects (e.g. put on: WiVRn logged "Session paused" then
+  "Headset connected" and the rate went 90 → 72 → 120). Now Tidepool checks once a second and asks again while the
+  rate differs. At 72 Hz the frame budget (13.9 ms) covers the ~12 ms encode.
+- WiVRn also logs "request refresh rate: 0Hz" every 10 s while no app is running; not from Tidepool.
