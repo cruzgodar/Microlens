@@ -4,6 +4,8 @@
 #include "surface_blit.h"
 
 #include <algorithm>
+#include <atomic>
+#include <functional>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -32,6 +34,213 @@ namespace
 		IOSurfaceDecrementUseCount(s);
 		CFRelease(s);
 	}
+
+	// Electron's surface is only ours until the paint handler releases its texture; Chromium may then draw a later
+	// frame into it. So each paint is copied into one of these first (JS thread only), and the ring holds the copies.
+	// A copy is reused once nothing holds it: not in the ring, not the current frame, not being shown (all keep its
+	// use count up), least recently filled first.
+	const size_t maxOwn = 8;
+	struct OwnSurface
+	{
+		IOSurfaceRef surface = nullptr;
+		uint64_t filled = 0;
+		id<MTLTexture> texture = nil;
+	};
+	std::vector<OwnSurface> g_own;
+
+	// Wrapping an IOSurface in a texture costs ~0.5 ms at VR sizes, and Chromium paints into a few surfaces in turn, so
+	// their textures are kept (a texture retains its surface but leaves the use count alone).
+	const size_t maxPaintTextures = 6;
+	struct PaintTexture
+	{
+		IOSurfaceRef surface = nullptr;
+		id<MTLTexture> texture = nil;
+		uint64_t used = 0;
+	};
+	std::vector<PaintTexture> g_paintTextures;
+	uint64_t g_paintUses = 0;
+	uint64_t g_fills = 0;
+	id<MTLDevice> g_copyDevice = nil;
+	id<MTLCommandQueue> g_copyQueue = nil;
+	std::atomic<uint64_t> g_copyCount { 0 };
+	std::atomic<uint64_t> g_copyFallbacks { 0 };
+	std::atomic<uint64_t> g_copyMicros { 0 };
+	std::atomic<uint64_t> g_copyMaxMicros { 0 };
+
+	id<MTLTexture> wrapBGRA(IOSurfaceRef surface, MTLTextureUsage usage)
+	{
+		MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+			width:IOSurfaceGetWidth(surface) height:IOSurfaceGetHeight(surface) mipmapped:NO];
+		d.usage = usage;
+		d.storageMode = MTLStorageModeShared;
+		return [g_copyDevice newTextureWithDescriptor:d iosurface:surface plane:0];
+	}
+
+	id<MTLTexture> paintTexture(IOSurfaceRef surface)
+	{
+		size_t w = IOSurfaceGetWidth(surface);
+		size_t h = IOSurfaceGetHeight(surface);
+		PaintTexture* oldest = nullptr;
+		for (size_t i = g_paintTextures.size(); i-- > 0;)
+		{
+			PaintTexture& p = g_paintTextures[i];
+			if (p.surface == surface)
+			{
+				p.used = ++g_paintUses;
+				return p.texture;
+			}
+
+			// Another size: the window was resized, so it won't paint there again.
+			if (IOSurfaceGetWidth(p.surface) != w || IOSurfaceGetHeight(p.surface) != h)
+			{
+				g_paintTextures.erase(g_paintTextures.begin() + i);
+			}
+		}
+
+		for (PaintTexture& p : g_paintTextures)
+		{
+			if (!oldest || p.used < oldest->used)
+			{
+				oldest = &p;
+			}
+		}
+
+		id<MTLTexture> texture = wrapBGRA(surface, MTLTextureUsageShaderRead);
+		if (!texture)
+		{
+			return nil;
+		}
+
+		if (g_paintTextures.size() >= maxPaintTextures && oldest)
+		{
+			*oldest = { surface, texture, ++g_paintUses };
+		}
+
+		else
+		{
+			g_paintTextures.push_back({ surface, texture, ++g_paintUses });
+		}
+
+		return texture;
+	}
+
+	IOSurfaceRef ownSurfaceLike(IOSurfaceRef like, __strong id<MTLTexture>& texture)
+	{
+		size_t w = IOSurfaceGetWidth(like);
+		size_t h = IOSurfaceGetHeight(like);
+
+		// Drop free copies of another size (the window was resized).
+		for (size_t i = g_own.size(); i-- > 0;)
+		{
+			IOSurfaceRef s = g_own[i].surface;
+			if ((IOSurfaceGetWidth(s) != w || IOSurfaceGetHeight(s) != h) && !IOSurfaceIsInUse(s))
+			{
+				CFRelease(s);
+				g_own.erase(g_own.begin() + i);
+			}
+		}
+
+		OwnSurface* best = nullptr;
+		for (OwnSurface& o : g_own)
+		{
+			if (IOSurfaceGetWidth(o.surface) == w && IOSurfaceGetHeight(o.surface) == h && !IOSurfaceIsInUse(o.surface)
+				&& (!best || o.filled < best->filled))
+			{
+				best = &o;
+			}
+		}
+
+		if (!best && g_own.size() < maxOwn)
+		{
+			NSDictionary* props = @{
+				(id)kIOSurfaceWidth: @(w),
+				(id)kIOSurfaceHeight: @(h),
+				(id)kIOSurfaceBytesPerElement: @4,
+				(id)kIOSurfacePixelFormat: @((uint32_t)'BGRA'),
+			};
+			IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+			if (!s)
+			{
+				return nullptr;
+			}
+
+			CFTypeRef colorSpace = IOSurfaceCopyValue(like, kIOSurfaceColorSpace);
+			if (colorSpace)
+			{
+				IOSurfaceSetValue(s, kIOSurfaceColorSpace, colorSpace);
+				CFRelease(colorSpace);
+			}
+
+			id<MTLTexture> ownTexture = wrapBGRA(s, MTLTextureUsageShaderWrite);
+			if (!ownTexture)
+			{
+				CFRelease(s);
+				return nullptr;
+			}
+
+			g_own.push_back({ s, 0, ownTexture });
+			best = &g_own.back();
+		}
+
+		if (!best)
+		{
+			return nullptr;
+		}
+
+		best->filled = ++g_fills;
+		texture = best->texture;
+		return best->surface;
+	}
+
+	void recordCopy(std::chrono::steady_clock::time_point start)
+	{
+		uint64_t micros = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+		g_copyCount++;
+		g_copyMicros += micros;
+		uint64_t max = g_copyMaxMicros.load();
+		while (micros > max && !g_copyMaxMicros.compare_exchange_weak(max, micros))
+		{
+		}
+	}
+
+	// Queues a surface (already retained by the caller) as the newest paint.
+	void pushRetained(IOSurfaceRef surface, uint64_t frameCount, bool tagged, uint64_t tag)
+	{
+		IOSurfaceRef dropped = nullptr;
+		{
+			std::lock_guard<std::mutex> lock(g_ringMutex);
+			g_pushCount++;
+			g_lastPushTag = tag;
+			g_lastPushTagged = tagged;
+			auto now = std::chrono::steady_clock::now();
+			g_ring.push_back({ surface, g_pushCount, frameCount, now, tagged, tag });
+			if (g_ring.size() > ringSize)
+			{
+				dropped = g_ring.front().surface;
+				g_ring.pop_front();
+			}
+
+			if (tagged && g_arrivals.size() < 256)
+			{
+				g_arrivals.push_back({ tag, now });
+			}
+		}
+
+		g_pushed.notify_all();
+		if (dropped)
+		{
+			release(dropped);
+		}
+	}
+}
+
+void surfaceCopyStats(uint64_t& count, uint64_t& fallbacks, double& avgMs, double& maxMs)
+{
+	count = g_copyCount.exchange(0);
+	fallbacks = g_copyFallbacks.exchange(0);
+	uint64_t micros = g_copyMicros.exchange(0);
+	avgMs = count > 0 ? micros / 1000.0 / count : 0.0;
+	maxMs = g_copyMaxMicros.exchange(0) / 1000.0;
 }
 
 SurfaceInfo inspectSurface(IOSurfaceRef surface)
@@ -50,37 +259,57 @@ SurfaceInfo inspectSurface(IOSurfaceRef surface)
 	return info;
 }
 
-void surfacePush(IOSurfaceRef surface, uint64_t frameCount)
+bool surfacePush(IOSurfaceRef paint, uint64_t frameCount, std::function<void(IOSurfaceRef)> copied)
 {
-	retain(surface);
 	uint64_t tag = 0;
-	bool tagged = surfaceReadTag(surface, tag);
-	IOSurfaceRef dropped = nullptr;
+	bool tagged = surfaceReadTag(paint, tag);
+	IOSurfaceRef own = nullptr;
+	id<MTLTexture> src = nil;
+	id<MTLTexture> dst = nil;
+	if (IOSurfaceGetPixelFormat(paint) == 'BGRA')
 	{
-		std::lock_guard<std::mutex> lock(g_ringMutex);
-		g_pushCount++;
-		g_lastPushTag = tag;
-		g_lastPushTagged = tagged;
-		auto now = std::chrono::steady_clock::now();
-		g_ring.push_back({ surface, g_pushCount, frameCount, now, tagged, tag });
-		if (g_ring.size() > ringSize)
+		if (!g_copyQueue)
 		{
-			dropped = g_ring.front().surface;
-			g_ring.pop_front();
+			g_copyDevice = MTLCreateSystemDefaultDevice();
+			g_copyQueue = [g_copyDevice newCommandQueue];
 		}
 
-		if (tagged && g_arrivals.size() < 256)
-		{
-			g_arrivals.push_back({ tag, now });
-		}
+		own = ownSurfaceLike(paint, dst);
 	}
 
-	g_pushed.notify_all();
-
-	if (dropped)
+	if (own)
 	{
-		release(dropped);
+		src = paintTexture(paint);
 	}
+
+	if (!src || !dst)
+	{
+		// No copy: queue Electron's surface itself, and let the caller release it now (it may change later).
+		g_copyFallbacks++;
+		retain(paint);
+		pushRetained(paint, frameCount, tagged, tag);
+		return false;
+	}
+
+	// The copy stays in use (so it isn't refilled) from here until the ring lets go of it.
+	retain(own);
+	auto start = std::chrono::steady_clock::now();
+	id<MTLCommandBuffer> cb = [g_copyQueue commandBuffer];
+	id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+	[blit copyFromTexture:src toTexture:dst];
+	[blit endEncoding];
+	[cb addCompletedHandler:^(id<MTLCommandBuffer>)
+	{
+		recordCopy(start);
+		if (copied)
+		{
+			copied(own);
+		}
+
+		pushRetained(own, frameCount, tagged, tag);
+	}];
+	[cb commit];
+	return true;
 }
 
 bool surfaceAcquire(SurfaceFrame& out, bool& fresh, const uint32_t* maxTag)
@@ -226,6 +455,12 @@ std::string surfaceBlit(id<MTLDevice> device, id<MTLCommandBuffer> cb, IOSurface
 	}
 
 	[blit endEncoding];
+	// Keeps the surface in use until the GPU has read it, so it isn't refilled meanwhile.
+	retain(surface);
+	[cb addCompletedHandler:^(id<MTLCommandBuffer>)
+	{
+		release(surface);
+	}];
 	return "";
 }
 

@@ -95,14 +95,14 @@ interface Addon
 	setRefreshRate(hz: number): void;
 	setDebugFakeViews(enabled: boolean): void;
 	inspectSurface(handle: Buffer): SurfaceInfo;
-	submitSurface(handle: Buffer, frameCount: number): void;
+	submitSurface(handle: Buffer, frameCount: number, view: number): number;
+	onSurfaceCopied(callback: (id: number) => void): void;
 	verifySurfaceCopy(handle: Buffer): string;
 	probeSurface(handle: Buffer, points: [number, number][]): [number, number, number][];
 	applyHaptic(hand: number, amplitude: number, durationMs: number): void;
 	setPageXrActive(active: boolean): void;
 	pageViewAttach(handle: Buffer): void;
 	pageViewSetFrame(x: number, y: number, width: number, height: number): void;
-	pageViewShow(handle: Buffer, leftEye?: boolean): void;
 	pageViewSetHidden(hidden: boolean): void;
 	pageViewScale(): number;
 }

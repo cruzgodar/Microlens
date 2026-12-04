@@ -1419,6 +1419,16 @@ namespace
 				(pushes - c.pushCountAtStart) / elapsed, (unsigned long long)c.windowPageFrames, (unsigned long long)c.windowStale,
 				c.windowPageFrames > 0 ? c.windowAgeMs / c.windowPageFrames : 0.0, (unsigned long long)c.pageFramesSent,
 				(unsigned long long)c.pageFramesInvalid, (unsigned long long)c.pageFramesHeld, c.inFlightMax, g_latencyFrames.load());
+			uint64_t copies = 0;
+			uint64_t fallbacks = 0;
+			double copyAvg = 0;
+			double copyMax = 0;
+			surfaceCopyStats(copies, fallbacks, copyAvg, copyMax);
+			if (copies > 0 || fallbacks > 0)
+			{
+				logf("paint copies: %llu, avg %.2f ms, max %.2f ms (on the JS thread)%s", (unsigned long long)copies, copyAvg, copyMax,
+					fallbacks > 0 ? (", WARNING: " + std::to_string(fallbacks) + " paints used Electron's surface directly (no free copy)").c_str() : "");
+			}
 		}
 
 		// A page painting well below the display rate repeats frames however they're paced: a small jump each time

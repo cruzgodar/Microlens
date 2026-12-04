@@ -22,12 +22,13 @@ export interface SurfaceInfo
 export interface SurfaceSink
 {
 	inspectSurface(handle: Buffer): SurfaceInfo;
-	submitSurface(handle: Buffer, frameCount: number): void;
+	// Copies a paint for the headset and, with view 1 (the page) or 2 (the left eye of a VR paint), for the browser
+	// window. Returns an id: keep the texture until onSurfaceCopied's callback gets it (0: release it now).
+	submitSurface(handle: Buffer, frameCount: number, view: number): number;
+	onSurfaceCopied(callback: (id: number) => void): void;
 	verifySurfaceCopy(handle: Buffer): string;
 	probeSurface(handle: Buffer, points: [number, number][]): [number, number, number][];
 	applyHaptic(hand: number, amplitude: number, durationMs: number): void;
-	// Shows a paint in the browser window's page area.
-	pageViewShow(handle: Buffer, leftEye?: boolean): void;
 }
 
 // Outside VR the hidden window matches the browser window's page area in device pixels, with the page zoomed by the
@@ -67,7 +68,7 @@ interface PaintWindow
 	inputs: number;
 	inputTypes: Record<string, number>;
 	submitMs: number;
-	showMs: number;
+	heldMax: number;
 	gapMax: number;
 	lastPaint: number;
 	paints: number;
@@ -306,7 +307,15 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 	let popupLogged = false;
 	let verifyNextFrame = false;
 	let lastSize = "";
-	let stats: PaintWindow = { start: Date.now(), inputs: 0, inputTypes: {}, submitMs: 0, showMs: 0, gapMax: 0, lastPaint: 0, paints: 0, frameGaps: 0, lastFrameCount: -1, dirtyFull: 0 };
+	// Textures whose GPU copy is still running, by copy id.
+	const held = new Map<number, OffscreenSharedTexture>();
+	sink.onSurfaceCopied((id) =>
+	{
+		held.get(id)?.release();
+		held.delete(id);
+	});
+
+	let stats: PaintWindow = { start: Date.now(), inputs: 0, inputTypes: {}, submitMs: 0, heldMax: 0, gapMax: 0, lastPaint: 0, paints: 0, frameGaps: 0, lastFrameCount: -1, dirtyFull: 0 };
 
 	win.webContents.on("paint", (event, dirty) =>
 	{
@@ -324,6 +333,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 
 		const info = texture.textureInfo;
 		const size = `${info.codedSize.width}x${info.codedSize.height}`;
+		let keep = false;
 
 		try
 		{
@@ -393,12 +403,10 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 				log(`XR output probe: left eye center rgb(${left.join(",")}), right eye center rgb(${right.join(",")})`);
 			}
 
-			// The addon retains the IOSurface (and copies it for the page area), so the texture can be released right after.
+			// The addon copies the paint on the GPU; Chromium may draw into the surface again once the texture is released,
+			// so it's kept until the copy is done.
 			if (info.widgetType === "frame" && info.handle.ioSurface)
 			{
-				const t0 = performance.now();
-				sink.submitSurface(info.handle.ioSurface, frameCount ?? 0);
-				const t1 = performance.now();
 				// In VR the browser window mirrors the left eye, once paints are at the VR size. Afterwards, it keeps the
 				// last frame until a paint at the browsing size.
 				const browseSized = info.codedSize.width === browse.width && info.codedSize.height === browse.height;
@@ -407,19 +415,17 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 					awaitingBrowsePaint = false;
 				}
 
-				if (xrStarted && !browseSized)
+				const view = xrStarted && !browseSized ? 2 : !xrStarted && !awaitingBrowsePaint ? 1 : 0;
+				const t0 = performance.now();
+				const copyId = sink.submitSurface(info.handle.ioSurface, frameCount ?? 0, view);
+				if (copyId !== 0)
 				{
-					sink.pageViewShow(info.handle.ioSurface, true);
+					held.set(copyId, texture);
+					keep = true;
+					stats.heldMax = Math.max(stats.heldMax, held.size);
 				}
 
-				else if (!xrStarted && !awaitingBrowsePaint)
-				{
-					sink.pageViewShow(info.handle.ioSurface);
-				}
-
-				const t2 = performance.now();
-				stats.submitMs += t1 - t0;
-				stats.showMs += t2 - t1;
+				stats.submitMs += performance.now() - t0;
 				if (stats.lastPaint)
 				{
 					stats.gapMax = Math.max(stats.gapMax, t0 - stats.lastPaint);
@@ -439,8 +445,11 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 
 		finally
 		{
-			// Only a few textures can exist at once; never hold one past this handler.
-			texture.release();
+			// Only a few textures can exist at once: release it unless its copy is still running.
+			if (!keep)
+			{
+				texture.release();
+			}
 		}
 
 		const elapsed = (Date.now() - stats.start) / 1000;
@@ -448,7 +457,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		{
 			const rate = stats.paints / elapsed;
 			const types = Object.entries(stats.inputTypes).map(([type, n]) => `${type} ${n}`).join(", ");
-			log(`paint: ${rate.toFixed(1)}/s, codedSize ${size}, ${info.pixelFormat}, frameCount gaps ${stats.frameGaps}, full-frame dirty ${stats.dirtyFull}/${stats.paints}, submit ${(stats.submitMs / Math.max(1, stats.paints)).toFixed(2)} ms, show ${(stats.showMs / Math.max(1, stats.paints)).toFixed(2)} ms, max gap ${stats.gapMax.toFixed(0)} ms${stats.inputs ? `, input ${(stats.inputs / elapsed).toFixed(0)}/s (${types})` : ""}`);
+			log(`paint: ${rate.toFixed(1)}/s, codedSize ${size}, ${info.pixelFormat}, frameCount gaps ${stats.frameGaps}, full-frame dirty ${stats.dirtyFull}/${stats.paints}, submit ${(stats.submitMs / Math.max(1, stats.paints)).toFixed(2)} ms, textures held ${stats.heldMax}, max gap ${stats.gapMax.toFixed(0)} ms${stats.inputs ? `, input ${(stats.inputs / elapsed).toFixed(0)}/s (${types})` : ""}`);
 			// Stuck at 60 in VR with no input: set the frame rate again, every 3 s, up to 5 times per session. The cap
 			// paints steadily (gaps under ~22 ms); a GPU-bound page near 60/s has uneven gaps of 30 ms and more.
 			if (xrStarted && frameRate > 66 && Math.abs(rate - 60) < 2.5 && stats.gapMax < 25 && stats.inputs === 0 && Date.now() - lastResetAt > 3000 && stuckResets < 5)
@@ -458,7 +467,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 				resetFrameRate();
 			}
 
-			stats = { start: Date.now(), inputs: 0, inputTypes: {}, submitMs: 0, showMs: 0, gapMax: 0, lastPaint: stats.lastPaint, paints: 0, frameGaps: 0, lastFrameCount: stats.lastFrameCount, dirtyFull: 0 };
+			stats = { start: Date.now(), inputs: 0, inputTypes: {}, submitMs: 0, heldMax: 0, gapMax: 0, lastPaint: stats.lastPaint, paints: 0, frameGaps: 0, lastFrameCount: stats.lastFrameCount, dirtyFull: 0 };
 		}
 	});
 

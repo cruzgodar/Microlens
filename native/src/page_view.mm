@@ -39,7 +39,6 @@ namespace
 	size_t g_poolHeight = 0;
 	int g_next = 0;
 	uint64_t g_shown = 0; // copies started; a finished copy is only shown if no newer one was started
-	bool g_copying = false; // a copy is on the GPU (eye mirroring skips paints until it's done)
 	CFTimeInterval g_lastEye = 0;
 
 	void releasePool()
@@ -164,10 +163,9 @@ namespace pageview
 			return;
 		}
 
-		// The left eye mirror: the left half without the bottom row (the frame id tag), at up to 60 fps, never
-		// queueing copies behind each other.
+		// The left eye mirror: the left half without the bottom row (the frame id tag), at up to 60 fps.
 		CFTimeInterval now = CACurrentMediaTime();
-		if (leftEye && (g_copying || now - g_lastEye < 0.015))
+		if (leftEye && now - g_lastEye < 0.015)
 		{
 			return;
 		}
@@ -206,7 +204,6 @@ namespace pageview
 		[blit endEncoding];
 
 		uint64_t copy = ++g_shown;
-		g_copying = true;
 		CFRetain(target);
 		CGFloat s = scale();
 		CGSize size = CGSizeMake(w / s, h / s);
@@ -214,7 +211,6 @@ namespace pageview
 		{
 			dispatch_async(dispatch_get_main_queue(), ^
 			{
-				g_copying = false;
 				if (copy == g_shown && g_content)
 				{
 					[CATransaction begin];
@@ -242,6 +238,14 @@ namespace pageview
 
 				CFRelease(target);
 			});
+		}];
+		// Keep the source in use until it's read, so it isn't refilled meanwhile.
+		CFRetain(surface);
+		IOSurfaceIncrementUseCount(surface);
+		[cb addCompletedHandler:^(id<MTLCommandBuffer>)
+		{
+			IOSurfaceDecrementUseCount(surface);
+			CFRelease(surface);
 		}];
 		[cb commit];
 	}

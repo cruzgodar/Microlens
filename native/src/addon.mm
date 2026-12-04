@@ -270,20 +270,73 @@ static Napi::Value InspectSurface(const Napi::CallbackInfo& info)
 	return out;
 }
 
-// submitSurface(handle, frameCount): retains the surface for the OpenXR thread. The caller can release Electron's
-// texture right after this returns.
-static Napi::Value SubmitSurface(const Napi::CallbackInfo& info)
+// Called on the JS thread with a submitSurface id once that paint's copy is done and its texture can be released.
+static Napi::ThreadSafeFunction g_copiedCallback;
+static bool g_haveCopiedCallback = false;
+static uint64_t g_nextCopyId = 0;
+
+// onSurfaceCopied(callback(id))
+static Napi::Value OnSurfaceCopied(const Napi::CallbackInfo& info)
 {
 	Napi::Env env = info.Env();
-	IOSurfaceRef surface = surfaceArg(info, "submitSurface(handle, frameCount)");
-	if (!surface)
+	if (info.Length() < 1 || !info[0].IsFunction())
 	{
+		Napi::TypeError::New(env, "onSurfaceCopied(callback) needs a function").ThrowAsJavaScriptException();
 		return env.Undefined();
 	}
 
-	uint64_t frameCount = info.Length() > 1 && info[1].IsNumber() ? (uint64_t)info[1].As<Napi::Number>().Int64Value() : 0;
-	surfacePush(surface, frameCount);
+	if (g_haveCopiedCallback)
+	{
+		g_copiedCallback.Release();
+	}
+
+	g_copiedCallback = Napi::ThreadSafeFunction::New(env, info[0].As<Napi::Function>(), "surfaceCopied", 0, 1);
+	g_copiedCallback.Unref(env);
+	g_haveCopiedCallback = true;
 	return env.Undefined();
+}
+
+// submitSurface(handle, frameCount, view): copies the paint for the OpenXR thread and, with view 1 (the page) or 2
+// (the left eye of a VR paint), for the browser window. Returns an id: keep Electron's texture until
+// onSurfaceCopied's callback gets that id. 0: release it now.
+static Napi::Value SubmitSurface(const Napi::CallbackInfo& info)
+{
+	Napi::Env env = info.Env();
+	IOSurfaceRef surface = surfaceArg(info, "submitSurface(handle, frameCount, view)");
+	if (!surface)
+	{
+		return Napi::Number::New(env, 0);
+	}
+
+	uint64_t frameCount = info.Length() > 1 && info[1].IsNumber() ? (uint64_t)info[1].As<Napi::Number>().Int64Value() : 0;
+	int view = info.Length() > 2 && info[2].IsNumber() ? info[2].As<Napi::Number>().Int32Value() : 0;
+	uint64_t id = ++g_nextCopyId;
+	bool async = g_haveCopiedCallback;
+	bool copying = surfacePush(surface, frameCount, [id, view, async](IOSurfaceRef copy)
+	{
+		if (view > 0)
+		{
+			CFRetain(copy);
+			IOSurfaceIncrementUseCount(copy);
+			dispatch_async(dispatch_get_main_queue(), ^
+			{
+				pageview::show(copy, view == 2);
+				IOSurfaceDecrementUseCount(copy);
+				CFRelease(copy);
+			});
+		}
+
+		if (async)
+		{
+			g_copiedCallback.NonBlockingCall(new uint64_t(id), [](Napi::Env env, Napi::Function callback, uint64_t* done)
+			{
+				callback.Call({ Napi::Number::New(env, (double)*done) });
+				delete done;
+			});
+		}
+	});
+
+	return Napi::Number::New(env, copying && async ? (double)id : 0);
 }
 
 // verifySurfaceCopy(handle): one-time diagnostic for the stereo-colors test page; blocks for one GPU copy.
@@ -363,18 +416,6 @@ static Napi::Value PageViewSetFrame(const Napi::CallbackInfo& info)
 	return info.Env().Undefined();
 }
 
-// pageViewShow(textureInfo.handle.ioSurface, leftEye = false)
-static Napi::Value PageViewShow(const Napi::CallbackInfo& info)
-{
-	IOSurfaceRef surface = surfaceArg(info, "pageViewShow(handle)");
-	if (surface)
-	{
-		pageview::show(surface, info.Length() > 1 && info[1].ToBoolean().Value());
-	}
-
-	return info.Env().Undefined();
-}
-
 static Napi::Value PageViewSetHidden(const Napi::CallbackInfo& info)
 {
 	pageview::setHidden(info.Length() > 0 && info[0].ToBoolean().Value());
@@ -402,12 +443,12 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("setRefreshRate", Napi::Function::New(env, SetRefreshRate));
 	exports.Set("pageViewAttach", Napi::Function::New(env, PageViewAttach));
 	exports.Set("pageViewSetFrame", Napi::Function::New(env, PageViewSetFrame));
-	exports.Set("pageViewShow", Napi::Function::New(env, PageViewShow));
 	exports.Set("pageViewSetHidden", Napi::Function::New(env, PageViewSetHidden));
 	exports.Set("pageViewScale", Napi::Function::New(env, PageViewScale));
 	exports.Set("applyHaptic", Napi::Function::New(env, ApplyHaptic));
 	exports.Set("inspectSurface", Napi::Function::New(env, InspectSurface));
 	exports.Set("submitSurface", Napi::Function::New(env, SubmitSurface));
+	exports.Set("onSurfaceCopied", Napi::Function::New(env, OnSurfaceCopied));
 	exports.Set("verifySurfaceCopy", Napi::Function::New(env, VerifySurfaceCopy));
 	exports.Set("probeSurface", Napi::Function::New(env, ProbeSurface));
 
@@ -415,6 +456,11 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	env.AddCleanupHook([]()
 	{
 		xr::shutdown();
+		if (g_haveCopiedCallback)
+		{
+			g_haveCopiedCallback = false;
+			g_copiedCallback.Release();
+		}
 	});
 
 	return exports;

@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <array>
 #include <string>
 #include <vector>
@@ -34,8 +35,14 @@ struct SurfaceFrame
 	uint64_t tag = 0;
 };
 
-// Any thread (the JS thread, from the paint handler). Retains the surface; keeps at most 3, dropping the oldest.
-void surfacePush(IOSurfaceRef surface, uint64_t frameCount);
+// JS thread, from the paint handler. Starts a GPU copy of the paint into a surface of our own; once it's done (on a
+// Metal thread) calls copied with the copy, then queues it (at most 3, dropping the oldest). Electron's texture must
+// stay unreleased until then. Returns false if no copy was possible: Electron's surface itself was queued, copied isn't
+// called, and the texture can be released now.
+bool surfacePush(IOSurfaceRef surface, uint64_t frameCount, std::function<void(IOSurfaceRef copy)> copied);
+
+// Since the last call: paints copied, paints queued without a copy (no free surface), and the copy time.
+void surfaceCopyStats(uint64_t& count, uint64_t& fallbacks, double& avgMs, double& maxMs);
 
 // OpenXR thread. The newest pushed surface (fresh = true), or the last one again if nothing new arrived
 // (fresh = false). Older ones are released. Returns false if no surface has arrived yet.
