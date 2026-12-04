@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { BrowseSize, ContentWindow, createContentWindow, SessionInfo, SurfaceInfo } from "./content";
-import { prepareHeadset } from "./headset";
+import { ensureServer, prepareHeadset } from "./headset";
 import { log, logFilePath } from "./log";
 import { createShellWindow, Shell } from "./shell";
 import type { PageArea, ShellState } from "./shell-protocol";
@@ -343,6 +343,11 @@ function openContent(session: SessionInfo): void
 		{
 			pageInXr = active;
 			addon.setPageXrActive(active);
+			if (active && !noXr)
+			{
+				ensureServer().catch((error: unknown) => log(`checking WiVRn failed: ${String(error)}`));
+			}
+
 			sendState();
 		},
 		onNavigationState: sendState,

@@ -1536,7 +1536,16 @@ namespace
 		c = next;
 	}
 
-	void destroyInstance(Session& s)
+	// Connects to WiVRn's server and the headset. Done per page VR session: WiVRn only counts apps with a session as
+	// clients, so between sessions its server may exit and restart (it does when the headset wakes), and an instance
+	// held from before would be talking to the old one.
+	bool connect(Session& s)
+	{
+		return createInstance(s) && createSystem(s);
+	}
+
+	// Destroys the session, if any, and the instance, keeping only what outlives them.
+	void disconnect(Session& s)
 	{
 		destroySession(s);
 		if (s.messenger != XR_NULL_HANDLE)
@@ -1553,6 +1562,12 @@ namespace
 		{
 			check(xrDestroyInstance(s.instance), "xrDestroyInstance");
 		}
+
+		Session fresh;
+		fresh.announcedHz = s.announcedHz;
+		fresh.frameId = s.frameId;
+		fresh.servedGeneration = s.servedGeneration;
+		s = fresh;
 	}
 
 	// Tells JS the per-eye size (sizes the content window) and a refresh rate to start with: --refresh-rate, else
@@ -1574,38 +1589,68 @@ namespace
 			Session s;
 			Counters c;
 
-			if (createInstance(s) && createSystem(s))
+			// Connect once at startup for the eye size; the app quits if there's no headset.
+			bool connected = connect(s);
+			if (connected)
 			{
 				announce(s);
+				disconnect(s);
 				setState("STANDBY");
 				emit("state", "STANDBY");
-				logf("frame thread running; the headset session starts when the page enters VR");
+				logf("frame thread running; it connects to WiVRn and starts a headset session when the page enters VR");
 				Clock::time_point exitDeadline {};
+				uint64_t attemptGeneration = 0;
+				Clock::time_point attemptDeadline {};
+				Clock::time_point retryAt {};
 				while (true)
 				{
-					if (!pollEvents(s))
+					if (s.instance != XR_NULL_HANDLE && !pollEvents(s))
 					{
-						break;
+						bool requested = s.exitRequested;
+						disconnect(s);
+						setState("STANDBY");
+						emit("state", "STANDBY");
+						if (!requested)
+						{
+							emit("ended", "instance lost");
+						}
 					}
 
 					// One session per page VR generation: the page entering VR again gets a new one, but a session the
-					// runtime ended isn't recreated while the page is still leaving VR.
+					// runtime ended isn't recreated while the page is still leaving VR. Connecting is retried for 20 s
+					// (WiVRn's server may be restarting, or the headset reconnecting).
 					bool stopping = g_stopRequested;
 					uint64_t wanted = g_pageXr ? g_pageXrGeneration.load() : 0;
-					if (!stopping && wanted != 0 && wanted != s.servedGeneration && s.session == XR_NULL_HANDLE)
+					Clock::time_point now = Clock::now();
+					if (!stopping && wanted != 0 && wanted != s.servedGeneration && s.session == XR_NULL_HANDLE && now >= retryAt)
 					{
-						s.servedGeneration = wanted;
+						if (attemptGeneration != wanted)
+						{
+							attemptGeneration = wanted;
+							attemptDeadline = now + std::chrono::seconds(20);
+						}
+
 						c = Counters {};
 						c.pushCountAtStart = surfacePushCount();
-						if (createSession(s))
+						if (connect(s) && createSession(s))
 						{
+							s.servedGeneration = wanted;
 							logf("headset session created for the page's VR session");
 						}
 
 						else
 						{
-							destroySession(s);
-							emit("ended", "the headset session couldn't be created");
+							disconnect(s);
+							if (now >= attemptDeadline)
+							{
+								s.servedGeneration = wanted;
+								emit("ended", "couldn't connect to WiVRn and the headset within 20 s");
+							}
+
+							else
+							{
+								retryAt = now + std::chrono::milliseconds(500);
+							}
 						}
 					}
 
@@ -1630,6 +1675,12 @@ namespace
 						destroySession(s);
 					}
 
+					// No session, no connection.
+					if (s.session == XR_NULL_HANDLE && s.instance != XR_NULL_HANDLE)
+					{
+						disconnect(s);
+					}
+
 					if (stopping && s.session == XR_NULL_HANDLE)
 					{
 						break;
@@ -1649,7 +1700,12 @@ namespace
 				}
 			}
 
-			destroyInstance(s);
+			disconnect(s);
+			if (connected)
+			{
+				// A clean quit: errors from earlier sessions aren't the exit's.
+				setError("");
+			}
 		}
 
 		std::string error;

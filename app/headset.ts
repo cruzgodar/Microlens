@@ -110,3 +110,14 @@ export async function prepareHeadset(): Promise<void>
 		log(`USB setup failed: ${String(error)}`);
 	}
 }
+
+// When the page enters VR: WiVRn's server may have exited since startup (it exits when the headset reconnects with no
+// app in VR, and its dashboard sometimes crashes then), so start it again. The OpenXR thread keeps retrying meanwhile.
+export async function ensureServer(): Promise<void>
+{
+	if (!await serverRunning())
+	{
+		log("WiVRn server not running; starting it again");
+		await prepareHeadset();
+	}
+}

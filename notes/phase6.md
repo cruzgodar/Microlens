@@ -257,6 +257,15 @@ at 100%), refresh rate left to the headset.
 - Tested (headset connected but not worn, so with --debug-fake-views for the page to render): startup without a
   session; Enter VR created one (first page frame 90 ms later, 120 fps, frames matched to their poses); exit
   destroyed it; Enter VR again created a new one; quit ended it and destroyed the instance cleanly.
-- Not yet checked: the lobby's passthrough between sessions, and whether holding only the instance still keeps
-  WiVRn's server alive across a headset wake (the dashboard crash workaround in notes/phase3.md assumes an OpenXR
-  client is connected).
+- First real use: Enter VR did nothing. When the headset woke, WiVRn's control connection dropped and its server
+  exited ("No OpenXR client connected, exiting") although Tidepool's instance was connected: WiVRn only counts
+  apps with a session. The server restarted and the headset reconnected to it, but Tidepool's instance still
+  pointed at the old server, so every xrCreateSession failed with XR_ERROR_RUNTIME_FAILURE (and the dashboard
+  crashed three times along the way, the known crash from notes/phase3.md).
+- So the instance is now per VR session too: one at startup only for the eye size, then each Enter VR connects
+  (instance, system, session; ~35 ms), retrying every 0.5 s for up to 20 s while WiVRn's server restarts or the
+  headset reconnects, and Exit VR disconnects. If the server isn't running at Enter VR (the dashboard crashed),
+  the app starts WiVRn again. Losing the instance mid-session also only takes the page out of VR now.
+- The old "start Tidepool before putting the headset on" workaround no longer applies: between VR sessions
+  WiVRn's server will exit on headset wakes regardless, and Tidepool reconnects to the new one.
+- Not yet checked: the lobby's passthrough between sessions; the retry path against a real server restart.
