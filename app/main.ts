@@ -1,5 +1,5 @@
-// Electron main. Opens the browser window, runs the addon's OpenXR frame loop until quit, and once the session reports
-// its eye size, renders the page (--url=..., else the last URL, else test-pages/stereo-colors.html) in a hidden
+// Electron main. Opens the browser window, runs the addon's OpenXR thread until quit (a headset session only while
+// the page is in VR), and once it reports the eye size, renders the page (--url=..., else the last URL, else test-pages/stereo-colors.html) in a hidden
 // offscreen window shown in the browser window's page area. --no-xr skips OpenXR (browser only, for working without
 // the headset).
 import { app, Menu, MenuItemConstructorOptions, powerSaveBlocker, screen, WebContents } from "electron";
@@ -30,7 +30,7 @@ interface HelloInfo
 
 interface XrEvent
 {
-	type: "log" | "state" | "session" | "refresh" | "frame" | "pose" | "exited";
+	type: "log" | "state" | "session" | "refresh" | "frame" | "pose" | "ended" | "exited";
 	message: string;
 }
 
@@ -295,6 +295,16 @@ function onXrEvent(event: XrEvent): void
 		sendState();
 	}
 
+	// The headset session ended on the headset's side (or couldn't start): take the page out of VR to match.
+	else if (event.type === "ended")
+	{
+		log(`[xr] headset session ended (${event.message})${pageInXr ? "; asking the page to exit VR" : ""}`);
+		if (pageInXr)
+		{
+			contentWindow?.exitVr();
+		}
+	}
+
 	else if (event.type === "pose")
 	{
 		log(`[pose] ${formatPose(event.message)}`);
@@ -307,7 +317,7 @@ function onXrEvent(event: XrEvent): void
 		log(`[xr] exited${event.message ? ` (${event.message})` : ""}; ${stats.framesSubmitted} frames submitted, ${stats.framesDropped} dropped`);
 		if (!quitting)
 		{
-			log("OpenXR session ended, quitting");
+			log("OpenXR instance lost, quitting");
 		}
 
 		app.exit(event.message && !quitting ? 1 : 0);

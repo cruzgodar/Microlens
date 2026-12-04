@@ -9,7 +9,6 @@
 				"src/addon.mm",
 				"src/xr_session.mm",
 				"src/input.mm",
-				"src/test_scene.mm",
 				"src/surface_blit.mm",
 				"src/page_view.mm"
 			],

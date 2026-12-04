@@ -1,5 +1,6 @@
-// OpenXR instance, session, swapchains and frame thread. Copies the newest page frame (left/right halves) into the
-// eyes once Electron has painted; until then draws the pose test scene.
+// OpenXR instance, session, swapchains and frame thread. The instance lives as long as the app; a session only while
+// the page is in VR (otherwise the headset stays in WiVRn's lobby). Each frame copies the page frame (left/right
+// halves) into the eyes.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <openxr/openxr.h>
@@ -7,7 +8,6 @@
 
 #include "input.h"
 #include "surface_blit.h"
-#include "test_scene.h"
 #include "xr_session.h"
 #include "xr_util.h"
 
@@ -36,7 +36,6 @@ namespace
 		int32_t recommendedWidth = 0;
 		int32_t recommendedHeight = 0;
 		std::vector<id<MTLTexture>> images;
-		id<MTLTexture> depth = nil;
 	};
 
 	// The views sent to the page for one OpenXR frame, kept so the frame the page renders can be submitted with
@@ -65,12 +64,8 @@ namespace
 		id<MTLDevice> device = nil;
 		id<MTLCommandQueue> queue = nil;
 		Eye eyes[2];
-		TestScene scene;
 		input::Input input;
 		bool inputReady = false;
-		float floorY = -1.6f; // LOCAL-space floor height; replaced by the STAGE origin once it is located
-		bool floorFromStage = false;
-		bool sessionInfoSent = false;
 		double announcedHz = 0; // refresh rate last told to JS
 		double swapchainScale = 1; // swapchain size over the recommended size, after the limits below
 		int rateMismatch = 0;   // consecutive frames whose period disagrees with announcedHz
@@ -102,6 +97,9 @@ namespace
 		XrSessionState state = XR_SESSION_STATE_UNKNOWN;
 		bool sessionRunning = false;
 		bool exitRequested = false;
+		uint64_t servedGeneration = 0; // the page VR generation this session (or the last one) was created for
+		Clock::time_point begunAt {};
+		bool sawTag = false; // a page frame with a frame id tag arrived this session
 	};
 
 	// Per-second frame statistics, owned by the OpenXR thread.
@@ -156,6 +154,7 @@ namespace
 	std::atomic<bool> g_latencyAuto { false };   // ...set each second to the mean frame age (render to display)
 	std::atomic<bool> g_fakeViews { false };     // debug: synthetic page views while the real ones are invalid
 	std::atomic<bool> g_pageXr { false };       // the page has a WebXR session (else its surface is a 2D page)
+	std::atomic<uint64_t> g_pageXrGeneration { 0 }; // bumped each time the page enters VR: one headset session each
 	std::atomic<int> g_maxInFlight { 2 };        // page frames sent but not yet painted; 0 = unlimited
 	std::atomic<double> g_paintWaitMs { 3.0 };   // longest wait for a late paint at target age 1 (capped at 0.4 periods)
 	std::atomic<int> g_pacing { 0 };             // frame pacing: 0 auto, 1 or 2 fixed target age, -1 newest paint
@@ -487,6 +486,9 @@ namespace
 
 	bool createSession(Session& s)
 	{
+		// Each session logs its own first occurrences, and starts without the last session's paints.
+		g_loggedOnce.clear();
+		surfaceReset();
 		PFN_xrGetMetalGraphicsRequirementsKHR getReqs = nullptr;
 		if (!check(xrGetInstanceProcAddr(s.instance, "xrGetMetalGraphicsRequirementsKHR", (PFN_xrVoidFunction*)&getReqs),
 				"xrGetInstanceProcAddr(xrGetMetalGraphicsRequirementsKHR)"))
@@ -564,26 +566,8 @@ namespace
 				eye.images.push_back((__bridge id<MTLTexture>)img.texture);
 			}
 
-			MTLTextureDescriptor* dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
-																						   width:(NSUInteger)eye.width
-																						  height:(NSUInteger)eye.height
-																					   mipmapped:NO];
-			dd.usage = MTLTextureUsageRenderTarget;
-			dd.storageMode = MTLStorageModePrivate;
-			eye.depth = [s.device newTextureWithDescriptor:dd];
 			logf("eye %d swapchain %dx%d, %u images", i, eye.width, eye.height, n);
 		}
-
-		std::string sceneError = testSceneInit(s.scene, s.device, (MTLPixelFormat)format);
-		if (!sceneError.empty())
-		{
-			logf("test scene: %s", sceneError.c_str());
-			setError(sceneError);
-			return false;
-		}
-
-		logf("test scene ready (shaders compiled at runtime); self-test: %s",
-			testSceneSelfTest(s.scene, s.device, s.queue, (MTLPixelFormat)format).c_str());
 
 		XrReferenceSpaceCreateInfo rs { XR_TYPE_REFERENCE_SPACE_CREATE_INFO };
 		rs.poseInReferenceSpace.orientation.w = 1;
@@ -614,6 +598,59 @@ namespace
 		g_stats.state = state;
 	}
 
+	// Destroys the headset session (the headset goes back to WiVRn's lobby) and everything that belongs to it,
+	// keeping what came from the instance and system.
+	void destroySession(Session& s)
+	{
+		if (s.session == XR_NULL_HANDLE)
+		{
+			return;
+		}
+
+		s.input.destroy();
+		for (Eye& eye : s.eyes)
+		{
+			eye.images.clear();
+			if (eye.swapchain != XR_NULL_HANDLE)
+			{
+				check(xrDestroySwapchain(eye.swapchain), "xrDestroySwapchain");
+			}
+		}
+
+		for (XrSpace space : { s.viewSpace, s.stageSpace, s.localSpace })
+		{
+			if (space != XR_NULL_HANDLE)
+			{
+				check(xrDestroySpace(space), "xrDestroySpace");
+			}
+		}
+
+		check(xrDestroySession(s.session), "xrDestroySession");
+
+		Session fresh;
+		fresh.instance = s.instance;
+		fresh.messenger = s.messenger;
+		fresh.system = s.system;
+		fresh.haveRefreshRate = s.haveRefreshRate;
+		fresh.toXrTime = s.toXrTime;
+		fresh.swapchainScale = s.swapchainScale;
+		fresh.announcedHz = s.announcedHz;
+		fresh.frameId = s.frameId; // frame ids keep counting, so no stale paint's tag matches a new pose
+		fresh.servedGeneration = s.servedGeneration;
+		for (int i = 0; i < 2; i++)
+		{
+			fresh.eyes[i].width = s.eyes[i].width;
+			fresh.eyes[i].height = s.eyes[i].height;
+			fresh.eyes[i].recommendedWidth = s.eyes[i].recommendedWidth;
+			fresh.eyes[i].recommendedHeight = s.eyes[i].recommendedHeight;
+		}
+
+		s = fresh;
+		logf("headset session destroyed; the headset shows WiVRn until the page enters VR again");
+		setState("STANDBY");
+		emit("state", "STANDBY");
+	}
+
 	// Returns false when the thread should exit.
 	bool pollEvents(Session& s)
 	{
@@ -631,6 +668,13 @@ namespace
 			{
 				auto* e = reinterpret_cast<XrEventDataSessionStateChanged*>(&ev);
 				std::string name = sessionStateString(e->state);
+				if (e->session != s.session)
+				{
+					logf("session state %s for a destroyed session (ignored)", name.c_str());
+					ev = { XR_TYPE_EVENT_DATA_BUFFER };
+					continue;
+				}
+
 				logf("session state %s -> %s", sessionStateString(s.state).c_str(), name.c_str());
 				s.state = e->state;
 				setState(name);
@@ -643,6 +687,7 @@ namespace
 					s.sessionRunning = check(xrBeginSession(s.session, &bi), "xrBeginSession");
 					if (s.sessionRunning)
 					{
+						s.begunAt = Clock::now();
 						requestRefreshRate(s);
 					}
 				}
@@ -653,9 +698,21 @@ namespace
 					s.sessionRunning = false;
 				}
 
+				// Ended by Tidepool (the page left VR) or by the runtime (e.g. quit from the headset): either way the
+				// app keeps running, and in the second case the page is asked to leave VR.
 				else if (e->state == XR_SESSION_STATE_EXITING || e->state == XR_SESSION_STATE_LOSS_PENDING)
 				{
-					return false;
+					bool requested = s.exitRequested;
+					if (s.sessionRunning)
+					{
+						check(xrEndSession(s.session), "xrEndSession");
+					}
+
+					destroySession(s);
+					if (!requested)
+					{
+						emit("ended", name);
+					}
 				}
 			}
 
@@ -683,31 +740,6 @@ namespace
 		}
 
 		return true;
-	}
-
-	// The STAGE origin is on the floor, so its height in LOCAL is the floor height.
-	void updateFloor(Session& s, XrTime time)
-	{
-		if (s.stageSpace == XR_NULL_HANDLE)
-		{
-			return;
-		}
-
-		XrSpaceLocation loc { XR_TYPE_SPACE_LOCATION };
-		if (!check(xrLocateSpace(s.stageSpace, s.localSpace, time, &loc), "xrLocateSpace(STAGE in LOCAL)", true)
-			|| !(loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT))
-		{
-			return;
-		}
-
-		float y = loc.pose.position.y;
-		if (!s.floorFromStage || fabsf(y - s.floorY) > 0.05f)
-		{
-			logf("floor at y = %.3f m in LOCAL (from STAGE)", y);
-		}
-
-		s.floorY = y;
-		s.floorFromStage = true;
 	}
 
 	// Head pose (VIEW in LOCAL) to JS at about 10 Hz, as JSON: { t, p: [x, y, z], q: [x, y, z, w] }.
@@ -1004,23 +1036,16 @@ namespace
 
 		c.windowWaitMs += std::chrono::duration<double, std::milli>(Clock::now() - waitStart).count();
 
-		// Once the display period is known, tell JS the per-eye size and refresh rate (sizes the content window).
-		if (!s.sessionInfoSent && fs.predictedDisplayPeriod > 0)
+		// The rate told to JS at startup is a guess, and WiVRn reports a placeholder period (16 ms) until the headset is
+		// worn, so follow the period.
+		if (fs.predictedDisplayPeriod > 0)
 		{
-			s.sessionInfoSent = true;
 			double hz = 1e9 / (double)fs.predictedDisplayPeriod;
-			char buf[200];
-			snprintf(buf, sizeof(buf), "{\"eyeWidth\":%d,\"eyeHeight\":%d,\"refreshHz\":%.3f,\"maxRenderScale\":%.4f}", s.eyes[0].recommendedWidth,
-				s.eyes[0].recommendedHeight, hz, s.swapchainScale);
-			logf("display period %.3f ms (%.2f Hz)", fs.predictedDisplayPeriod / 1e6, hz);
-			s.announcedHz = hz;
-			emit("session", buf);
-		}
+			if (g_loggedOnce.insert("display-period").second)
+			{
+				logf("display period %.3f ms (%.2f Hz)", fs.predictedDisplayPeriod / 1e6, hz);
+			}
 
-		// WiVRn reports a placeholder period (16 ms) until the headset is worn, so follow later changes.
-		else if (s.sessionInfoSent && fs.predictedDisplayPeriod > 0)
-		{
-			double hz = 1e9 / (double)fs.predictedDisplayPeriod;
 			if (std::fabs(hz - s.announcedHz) > 0.02 * s.announcedHz)
 			{
 				if (++s.rateMismatch >= 45)
@@ -1075,10 +1100,9 @@ namespace
 
 		if (fs.shouldRender)
 		{
-			updateFloor(s, fs.predictedDisplayTime);
 			emitPose(s, fs.predictedDisplayTime);
 
-			// Current views in LOCAL: for the test scene, and as the fallback pose for an untagged page frame.
+			// Current views in LOCAL: the fallback pose for an untagged page frame.
 			XrViewLocateInfo li { XR_TYPE_VIEW_LOCATE_INFO };
 			li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
 			li.displayTime = fs.predictedDisplayTime;
@@ -1169,6 +1193,7 @@ namespace
 				if (tagged)
 				{
 					notePainted(s, tag);
+					s.sawTag = true;
 				}
 
 				if (!tagged)
@@ -1206,9 +1231,12 @@ namespace
 				}
 			}
 
-			// A page frame is submitted with its rendered pose, or with the current one if its tag didn't match.
-			bool usePage = havePage && g_pageXr && (rendered != nullptr || valid);
-			if (usePage || valid)
+			// A page frame is submitted with its rendered pose, or with the current one if its tag didn't match. Until
+			// the first tagged frame (or for 2 s, for a page that can't be tagged), the paints are likely the 2D page
+			// still at its browsing size, so nothing is shown.
+			bool settled = s.sawTag || Clock::now() - s.begunAt > std::chrono::seconds(2);
+			bool usePage = havePage && g_pageXr && settled && (rendered != nullptr || valid);
+			if (usePage)
 			{
 				uint32_t index[2] = { 0, 0 };
 				bool acquired[2] = { false, false };
@@ -1225,12 +1253,11 @@ namespace
 				}
 
 				bool drewPage = false;
-				bool drewScene = false;
 				MTLSize copied = MTLSizeMake(0, 0, 0);
 				@autoreleasepool
 				{
 					id<MTLCommandBuffer> cb = [s.queue commandBuffer];
-					if (usePage && acquired[0] && acquired[1])
+					if (acquired[0] && acquired[1])
 					{
 						std::string error = surfaceBlit(s.device, cb, page.surface, s.eyes[0].images[index[0]], s.eyes[1].images[index[1]], copied);
 						if (error.empty())
@@ -1256,19 +1283,9 @@ namespace
 
 						else if (g_loggedOnce.insert("blit:" + error).second)
 						{
-							logf("page copy failed: %s; showing the test scene", error.c_str());
+							logf("page copy failed: %s; showing nothing", error.c_str());
 							setError(error);
 						}
-					}
-
-					if (!drewPage && valid && acquired[0] && acquired[1])
-					{
-						for (int i = 0; i < 2; i++)
-						{
-							testSceneDraw(s.scene, cb, s.eyes[i].images[index[i]], s.eyes[i].depth, views[i], s.floorY);
-						}
-
-						drewScene = true;
 					}
 
 					[cb commit];
@@ -1283,22 +1300,20 @@ namespace
 					}
 				}
 
-				if (drewPage || drewScene)
+				if (drewPage)
 				{
-					const XrView* layerViews = drewPage && rendered ? rendered->views : views;
+					const XrView* layerViews = rendered ? rendered->views : views;
 					for (int i = 0; i < 2; i++)
 					{
 						projViews[i].pose = layerViews[i].pose;
 						projViews[i].fov = layerViews[i].fov;
 						projViews[i].subImage.swapchain = s.eyes[i].swapchain;
 						// The page may render below the swapchain size; the compositor scales the rect up.
-						projViews[i].subImage.imageRect = drewPage
-							? XrRect2Di { { 0, 0 }, { (int32_t)copied.width, (int32_t)copied.height } }
-							: XrRect2Di { { 0, 0 }, { s.eyes[i].width, s.eyes[i].height } };
+						projViews[i].subImage.imageRect = XrRect2Di { { 0, 0 }, { (int32_t)copied.width, (int32_t)copied.height } };
 						projViews[i].subImage.imageArrayIndex = 0;
 					}
 
-					layer.space = drewPage && rendered ? rendered->space : s.localSpace;
+					layer.space = rendered ? rendered->space : s.localSpace;
 					layer.viewCount = 2;
 					layer.views = projViews;
 					layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&layer));
@@ -1426,7 +1441,7 @@ namespace
 			surfaceCopyStats(copies, fallbacks, copyAvg, copyMax);
 			if (copies > 0 || fallbacks > 0)
 			{
-				logf("paint copies: %llu, avg %.2f ms, max %.2f ms (on the JS thread)%s", (unsigned long long)copies, copyAvg, copyMax,
+				logf("paint copies: %llu, done avg %.2f ms, max %.2f ms after the paint (GPU)%s", (unsigned long long)copies, copyAvg, copyMax,
 					fallbacks > 0 ? (", WARNING: " + std::to_string(fallbacks) + " paints used Electron's surface directly (no free copy)").c_str() : "");
 			}
 		}
@@ -1521,41 +1536,9 @@ namespace
 		c = next;
 	}
 
-	void teardown(Session& s)
+	void destroyInstance(Session& s)
 	{
-		s.scene = TestScene {};
-		s.input.destroy();
-		s.inputReady = false;
-		for (Eye& eye : s.eyes)
-		{
-			eye.images.clear();
-			eye.depth = nil;
-			if (eye.swapchain != XR_NULL_HANDLE)
-			{
-				check(xrDestroySwapchain(eye.swapchain), "xrDestroySwapchain");
-			}
-		}
-
-		if (s.viewSpace != XR_NULL_HANDLE)
-		{
-			check(xrDestroySpace(s.viewSpace), "xrDestroySpace(VIEW)");
-		}
-
-		if (s.stageSpace != XR_NULL_HANDLE)
-		{
-			check(xrDestroySpace(s.stageSpace), "xrDestroySpace(STAGE)");
-		}
-
-		if (s.localSpace != XR_NULL_HANDLE)
-		{
-			check(xrDestroySpace(s.localSpace), "xrDestroySpace(LOCAL)");
-		}
-
-		if (s.session != XR_NULL_HANDLE)
-		{
-			check(xrDestroySession(s.session), "xrDestroySession");
-		}
-
+		destroySession(s);
 		if (s.messenger != XR_NULL_HANDLE)
 		{
 			PFN_xrDestroyDebugUtilsMessengerEXT destroy = nullptr;
@@ -1570,9 +1553,18 @@ namespace
 		{
 			check(xrDestroyInstance(s.instance), "xrDestroyInstance");
 		}
+	}
 
-		s.queue = nil;
-		s.device = nil;
+	// Tells JS the per-eye size (sizes the content window) and a refresh rate to start with: --refresh-rate, else
+	// WiVRn's default. A session corrects the rate with a "refresh" event once the headset reports its period.
+	void announce(Session& s)
+	{
+		double requested = g_refreshRate.load();
+		s.announcedHz = requested > 0 ? requested : 90.0;
+		char buf[200];
+		snprintf(buf, sizeof(buf), "{\"eyeWidth\":%d,\"eyeHeight\":%d,\"refreshHz\":%.3f,\"maxRenderScale\":%.4f}", s.eyes[0].recommendedWidth,
+			s.eyes[0].recommendedHeight, s.announcedHz, s.swapchainScale);
+		emit("session", buf);
 	}
 
 	void threadMain()
@@ -1581,11 +1573,14 @@ namespace
 		{
 			Session s;
 			Counters c;
-			Clock::time_point stopDeadline {};
 
-			if (createInstance(s) && createSystem(s) && createSession(s))
+			if (createInstance(s) && createSystem(s))
 			{
-				logf("frame thread running");
+				announce(s);
+				setState("STANDBY");
+				emit("state", "STANDBY");
+				logf("frame thread running; the headset session starts when the page enters VR");
+				Clock::time_point exitDeadline {};
 				while (true)
 				{
 					if (!pollEvents(s))
@@ -1593,10 +1588,31 @@ namespace
 						break;
 					}
 
-					if (g_stopRequested && !s.exitRequested)
+					// One session per page VR generation: the page entering VR again gets a new one, but a session the
+					// runtime ended isn't recreated while the page is still leaving VR.
+					bool stopping = g_stopRequested;
+					uint64_t wanted = g_pageXr ? g_pageXrGeneration.load() : 0;
+					if (!stopping && wanted != 0 && wanted != s.servedGeneration && s.session == XR_NULL_HANDLE)
+					{
+						s.servedGeneration = wanted;
+						c = Counters {};
+						c.pushCountAtStart = surfacePushCount();
+						if (createSession(s))
+						{
+							logf("headset session created for the page's VR session");
+						}
+
+						else
+						{
+							destroySession(s);
+							emit("ended", "the headset session couldn't be created");
+						}
+					}
+
+					if (s.session != XR_NULL_HANDLE && !s.exitRequested && (stopping || wanted != s.servedGeneration))
 					{
 						s.exitRequested = true;
-						stopDeadline = Clock::now() + std::chrono::seconds(3);
+						exitDeadline = Clock::now() + std::chrono::seconds(3);
 						if (s.sessionRunning)
 						{
 							check(xrRequestExitSession(s.session), "xrRequestExitSession");
@@ -1604,13 +1620,18 @@ namespace
 
 						else
 						{
-							break;
+							destroySession(s);
 						}
 					}
 
-					if (s.exitRequested && Clock::now() > stopDeadline)
+					if (s.session != XR_NULL_HANDLE && s.exitRequested && Clock::now() > exitDeadline)
 					{
-						logf("session did not exit within 3 s, tearing down anyway");
+						logf("headset session did not exit within 3 s, destroying it anyway");
+						destroySession(s);
+					}
+
+					if (stopping && s.session == XR_NULL_HANDLE)
+					{
 						break;
 					}
 
@@ -1628,7 +1649,7 @@ namespace
 				}
 			}
 
-			teardown(s);
+			destroyInstance(s);
 		}
 
 		std::string error;
@@ -1702,6 +1723,11 @@ namespace xr
 
 	void setPageXrActive(bool active)
 	{
+		if (active && !g_pageXr)
+		{
+			g_pageXrGeneration++;
+		}
+
 		g_pageXr = active;
 	}
 

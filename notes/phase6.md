@@ -224,3 +224,39 @@ at 100%), refresh rate left to the headset.
 - Tested without the headset (not connected that day): a standalone script fed the page view a 6192x3243
   side-by-side paint; the layer showed a 3096x3242 surface holding only the left half, at 477x500 centered in an
   800x500 area; browse mode unchanged. Not yet checked in a real VR session (paint rate cost of the extra copy).
+
+# One-eye glitch: paints copied into Tidepool's own surfaces (2026-12-04)
+
+- Report: very rarely, a single jarring frame in one eye (once in a session, on the menger sponge). Nothing showed
+  in that run's log.
+- Likely cause: Tidepool kept Chromium's IOSurfaces after releasing their textures, but Chromium may draw a later
+  frame into a released surface. If that happened between the left and right eye copies (or while a stale surface
+  was being reused for a slow frame), one eye would get a different frame.
+- Fix: each paint is blitted on the GPU into one of up to 8 owned surfaces, and Electron's texture is held until the
+  copy completes (`submitSurface` returns an id; `onSurfaceCopied` gives it back through a thread-safe function, and
+  the texture is released then). The ring, the headset and the browser window's page view all use the copy.
+- Cost: wrapping an IOSurface in a Metal texture is ~1.1 ms at 6192x3243, so the textures are cached (Chromium
+  paints into a few surfaces in turn; a Metal texture retains its IOSurface but leaves the use count alone, checked
+  with a small test). JS-thread cost 0.15 ms per paint (was 0.01 ms with no copy; a blocking copy was 3.3 ms); the
+  copy completes ~1 ms after the paint; 120 paints/s with at most 3 textures held.
+- The per-second log now has a `paint copies` line, with a warning if a paint ever had to use Electron's surface
+  directly (no free copy).
+
+# Headset session only while the page is in VR; the cube scene is gone (2026-12-04)
+
+- The OpenXR instance lives as long as the app; a session is created when the page enters VR and destroyed when it
+  leaves (one per page VR session). Without one the headset stays in WiVRn's lobby (with its passthrough).
+- The eye size comes from the view configuration at startup, so the page loads at once; the refresh rate starts at
+  --refresh-rate or 90 Hz and is corrected by a "refresh" event once a session reports its display period.
+- A session the runtime ends (quit from the headset, session loss) no longer quits Tidepool: the page is asked to
+  exit VR. Only losing the instance quits.
+- Until the page's first tagged frame (or 2 s for a page that can't be tagged), no layer is submitted, so the 2D
+  page at its browsing size never reaches the headset.
+- test_scene.mm/.h, the depth textures and the floor tracking (used only by the cube) are removed. The shell shows
+  "headset standby" between sessions.
+- Tested (headset connected but not worn, so with --debug-fake-views for the page to render): startup without a
+  session; Enter VR created one (first page frame 90 ms later, 120 fps, frames matched to their poses); exit
+  destroyed it; Enter VR again created a new one; quit ended it and destroyed the instance cleanly.
+- Not yet checked: the lobby's passthrough between sessions, and whether holding only the instance still keeps
+  WiVRn's server alive across a headset wake (the dashboard crash workaround in notes/phase3.md assumes an OpenXR
+  client is connected).

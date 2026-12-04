@@ -7,9 +7,10 @@
 
 namespace xr
 {
-	// Called on the OpenXR thread. type is "log", "state", "session" (JSON: eyeWidth, eyeHeight,
-	// refreshHz; once per session), "frame" (JSON view message for the page, every frame), "pose" (JSON, ~10 Hz)
-	// or "exited" (always last).
+	// Called on the OpenXR thread. type is "log", "state", "session" (JSON: eyeWidth, eyeHeight, refreshHz,
+	// maxRenderScale; once, at startup), "refresh" (JSON: refreshHz), "frame" (JSON view message for the page, every
+	// frame of a headset session), "pose" (JSON, ~10 Hz), "ended" (the runtime ended or couldn't create the headset
+	// session while the page was in VR) or "exited" (always last).
 	using EventFn = std::function<void(const std::string& type, const std::string& message)>;
 
 	struct Stats
@@ -68,8 +69,8 @@ namespace xr
 	// page can render above 100%. Takes effect at the next start.
 	void setSwapchainScale(double scale);
 
-	// Whether the page has a WebXR session. Without one its surface is a 2D page, so the headset shows the test
-	// scene instead.
+	// Whether the page has a WebXR session. Each time it gets one, a headset session is created, and it is ended
+	// when the page's ends; without one the headset stays in WiVRn's lobby.
 	void setPageXrActive(bool active);
 
 	// Queues a vibration (hand 0 left, 1 right; amplitude 0..1) for the OpenXR thread's next frame. Any thread.
