@@ -214,3 +214,13 @@ at 100%), refresh rate left to the headset.
 - The packaged app logs to ~/Library/Logs/tidepool/; runs from the source tree still log to logs/.
 - Tested by launching the app's binary with a Finder-like environment (`env -i`, minimal PATH): adb found, addon
   loaded, pose-cube entered VR at 120 paints/s, clean quit.
+
+# Left eye mirror (2026-12-04)
+
+- While the page is in VR, the browser window's page area shows the left eye: each VR-sized paint's left half
+  (without the bottom row, which holds the frame id tag) is copied on the GPU into the page view's own surfaces and
+  fitted, centered on black. Up to 60 fps, skipping a paint while the previous copy is still on the GPU. Mouse
+  input still doesn't go to the page in VR. Before, the area kept the last frame from before Enter VR.
+- Tested without the headset (not connected that day): a standalone script fed the page view a 6192x3243
+  side-by-side paint; the layer showed a 3096x3242 surface holding only the left half, at 477x500 centered in an
+  800x500 area; browse mode unchanged. Not yet checked in a real VR session (paint rate cost of the extra copy).

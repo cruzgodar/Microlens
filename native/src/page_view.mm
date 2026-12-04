@@ -5,6 +5,8 @@
 
 #include "page_view.h"
 
+#include <algorithm>
+
 
 // A view that only displays: hit testing returns nil, so clicks and scrolls reach the shell's web view below it.
 @interface TPPageView : NSView
@@ -37,6 +39,8 @@ namespace
 	size_t g_poolHeight = 0;
 	int g_next = 0;
 	uint64_t g_shown = 0; // copies started; a finished copy is only shown if no newer one was started
+	bool g_copying = false; // a copy is on the GPU (eye mirroring skips paints until it's done)
+	CFTimeInterval g_lastEye = 0;
 
 	void releasePool()
 	{
@@ -53,11 +57,9 @@ namespace
 		g_poolHeight = 0;
 	}
 
-	bool makePool(IOSurfaceRef like)
+	bool makePool(IOSurfaceRef like, size_t w, size_t h)
 	{
 		releasePool();
-		size_t w = IOSurfaceGetWidth(like);
-		size_t h = IOSurfaceGetHeight(like);
 		NSDictionary* props = @{
 			(id)kIOSurfaceWidth: @(w),
 			(id)kIOSurfaceHeight: @(h),
@@ -155,16 +157,33 @@ namespace pageview
 		g_view.frame = NSMakeRect(x, top, width, height);
 	}
 
-	void show(IOSurfaceRef surface)
+	void show(IOSurfaceRef surface, bool leftEye)
 	{
 		if (!g_view || g_view.hidden)
 		{
 			return;
 		}
 
-		if (IOSurfaceGetWidth(surface) != g_poolWidth || IOSurfaceGetHeight(surface) != g_poolHeight)
+		// The left eye mirror: the left half without the bottom row (the frame id tag), at up to 60 fps, never
+		// queueing copies behind each other.
+		CFTimeInterval now = CACurrentMediaTime();
+		if (leftEye && (g_copying || now - g_lastEye < 0.015))
 		{
-			if (!makePool(surface))
+			return;
+		}
+
+		size_t w = IOSurfaceGetWidth(surface);
+		size_t h = IOSurfaceGetHeight(surface);
+		if (leftEye)
+		{
+			g_lastEye = now;
+			w /= 2;
+			h = h > 1 ? h - 1 : h;
+		}
+
+		if (w != g_poolWidth || h != g_poolHeight)
+		{
+			if (!makePool(surface, w, h))
 			{
 				return;
 			}
@@ -182,23 +201,41 @@ namespace pageview
 
 		id<MTLCommandBuffer> cb = [g_queue commandBuffer];
 		id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-		[blit copyFromTexture:src toTexture:dst];
+		[blit copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
+			toTexture:dst destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
 		[blit endEncoding];
 
 		uint64_t copy = ++g_shown;
+		g_copying = true;
 		CFRetain(target);
 		CGFloat s = scale();
-		CGSize size = CGSizeMake(IOSurfaceGetWidth(surface) / s, IOSurfaceGetHeight(surface) / s);
+		CGSize size = CGSizeMake(w / s, h / s);
 		[cb addCompletedHandler:^(id<MTLCommandBuffer>)
 		{
 			dispatch_async(dispatch_get_main_queue(), ^
 			{
+				g_copying = false;
 				if (copy == g_shown && g_content)
 				{
 					[CATransaction begin];
 					[CATransaction setDisableActions:YES];
-					CGFloat top = g_content.superlayer.bounds.size.height;
-					g_content.frame = CGRectMake(0, top - size.height, size.width, size.height);
+					CGSize area = g_content.superlayer.bounds.size;
+					if (leftEye)
+					{
+						// Fitted and centered on black.
+						CGFloat fit = std::min(area.width / std::max<CGFloat>(1, w), area.height / std::max<CGFloat>(1, h));
+						CGSize shown = CGSizeMake(w * fit, h * fit);
+						g_content.frame = CGRectMake((area.width - shown.width) / 2, (area.height - shown.height) / 2, shown.width, shown.height);
+						g_content.superlayer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+					}
+
+					else
+					{
+						// At its pixel size, pinned to the top-left corner.
+						g_content.frame = CGRectMake(0, area.height - size.height, size.width, size.height);
+						g_content.superlayer.backgroundColor = CGColorGetConstantColor(kCGColorWhite);
+					}
+
 					g_content.contents = (__bridge id)target;
 					[CATransaction commit];
 				}

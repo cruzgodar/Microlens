@@ -102,7 +102,7 @@ interface Addon
 	setPageXrActive(active: boolean): void;
 	pageViewAttach(handle: Buffer): void;
 	pageViewSetFrame(x: number, y: number, width: number, height: number): void;
-	pageViewShow(handle: Buffer): void;
+	pageViewShow(handle: Buffer, leftEye?: boolean): void;
 	pageViewSetHidden(hidden: boolean): void;
 	pageViewScale(): number;
 }

@@ -19,7 +19,7 @@ const placeholder = $<HTMLDivElement>("placeholder");
 const exitVr = $<HTMLButtonElement>("exit-vr");
 
 // Mouse input goes to the page only while it's laid out for the window (not while waiting or in VR, when the window
-// keeps showing the last frame from before VR). Keys have no position, so they go whenever there's a page.
+// mirrors the left eye). Keys have no position, so they go whenever there's a page.
 let pageLive = false;
 let pageExists = false;
 

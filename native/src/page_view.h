@@ -16,7 +16,8 @@ namespace pageview
 	void setFrame(double x, double y, double width, double height);
 
 	// Shows a painted surface: copied on the GPU into the layer's own surfaces, so Chromium can reuse the original.
-	void show(IOSurfaceRef surface);
+	// leftEye: the surface is the side-by-side VR image; show its left half, fitted to the area on black.
+	void show(IOSurfaceRef surface, bool leftEye);
 
 	void setHidden(bool hidden);
 

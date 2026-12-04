@@ -363,13 +363,13 @@ static Napi::Value PageViewSetFrame(const Napi::CallbackInfo& info)
 	return info.Env().Undefined();
 }
 
-// pageViewShow(textureInfo.handle.ioSurface)
+// pageViewShow(textureInfo.handle.ioSurface, leftEye = false)
 static Napi::Value PageViewShow(const Napi::CallbackInfo& info)
 {
 	IOSurfaceRef surface = surfaceArg(info, "pageViewShow(handle)");
 	if (surface)
 	{
-		pageview::show(surface);
+		pageview::show(surface, info.Length() > 1 && info[1].ToBoolean().Value());
 	}
 
 	return info.Env().Undefined();

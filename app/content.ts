@@ -27,7 +27,7 @@ export interface SurfaceSink
 	probeSurface(handle: Buffer, points: [number, number][]): [number, number, number][];
 	applyHaptic(hand: number, amplitude: number, durationMs: number): void;
 	// Shows a paint in the browser window's page area.
-	pageViewShow(handle: Buffer): void;
+	pageViewShow(handle: Buffer, leftEye?: boolean): void;
 }
 
 // Outside VR the hidden window matches the browser window's page area in device pixels, with the page zoomed by the
@@ -399,13 +399,20 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 				const t0 = performance.now();
 				sink.submitSurface(info.handle.ioSurface, frameCount ?? 0);
 				const t1 = performance.now();
-				// In VR the browser window keeps the last page frame. Afterwards, wait for a paint at the browsing size.
-				if (awaitingBrowsePaint && info.codedSize.width === browse.width && info.codedSize.height === browse.height)
+				// In VR the browser window mirrors the left eye, once paints are at the VR size. Afterwards, it keeps the
+				// last frame until a paint at the browsing size.
+				const browseSized = info.codedSize.width === browse.width && info.codedSize.height === browse.height;
+				if (awaitingBrowsePaint && browseSized)
 				{
 					awaitingBrowsePaint = false;
 				}
 
-				if (!xrStarted && !awaitingBrowsePaint)
+				if (xrStarted && !browseSized)
+				{
+					sink.pageViewShow(info.handle.ioSurface, true);
+				}
+
+				else if (!xrStarted && !awaitingBrowsePaint)
 				{
 					sink.pageViewShow(info.handle.ioSurface);
 				}
