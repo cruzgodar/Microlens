@@ -50,7 +50,9 @@ namespace
 		bool checked = false; // prediction error measured
 	};
 
-	const size_t sentPoseCount = 16;
+	// A GPU-bound page at 15 paints/s with 2 frames in flight is ~20 frames (at 120 Hz) behind its poses, so keep
+	// about 4 s of them.
+	const size_t sentPoseCount = 512;
 
 	struct Session
 	{
@@ -1163,6 +1165,7 @@ namespace
 			uint32_t maxTag = (uint32_t)desired;
 			bool havePage = surfaceAcquire(page, fresh, pacing >= 0 && tagsLive ? &maxTag : nullptr);
 			const SentPose* rendered = nullptr;
+			bool poseLost = false;
 			if (havePage && fresh)
 			{
 				// Diagnostic for brief black flashes: short runs of all-black page frames between normal ones.
@@ -1214,10 +1217,12 @@ namespace
 				else if ((rendered = findSentPose(s, (s.frameId & ~0xffffffffull) | tag)) == nullptr
 					&& (rendered = findSentPose(s, ((s.frameId & ~0xffffffffull) | tag) - (1ull << 32))) == nullptr)
 				{
+					// Shown with any other pose it would swing with the head, so it isn't shown.
 					c.tagUnmatched++;
+					poseLost = true;
 					if (g_loggedOnce.insert("tag-unmatched").second)
 					{
-						logf("WARNING: page frame %llu is older than the last %zu poses (now %llu); submitting it with the current pose",
+						logf("WARNING: page frame %llu is older than the last %zu poses (now %llu); not shown",
 							(unsigned long long)tag, sentPoseCount, (unsigned long long)s.frameId);
 					}
 				}
@@ -1231,11 +1236,11 @@ namespace
 				}
 			}
 
-			// A page frame is submitted with its rendered pose, or with the current one if its tag didn't match. Until
+			// A page frame is submitted with its rendered pose, or with the current one if it has no tag. Until
 			// the first tagged frame (or for 2 s, for a page that can't be tagged), the paints are likely the 2D page
 			// still at its browsing size, so nothing is shown.
 			bool settled = s.sawTag || Clock::now() - s.begunAt > std::chrono::seconds(2);
-			bool usePage = havePage && g_pageXr && settled && (rendered != nullptr || valid);
+			bool usePage = havePage && g_pageXr && settled && !poseLost && (rendered != nullptr || valid);
 			if (usePage)
 			{
 				uint32_t index[2] = { 0, 0 };

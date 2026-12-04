@@ -218,8 +218,8 @@ namespace pageview
 					CGSize area = g_content.superlayer.bounds.size;
 					if (leftEye)
 					{
-						// Fitted and centered on black.
-						CGFloat fit = std::min(area.width / std::max<CGFloat>(1, w), area.height / std::max<CGFloat>(1, h));
+						// Filling the area, centered (the root clips the overflow).
+						CGFloat fit = std::max(area.width / std::max<CGFloat>(1, w), area.height / std::max<CGFloat>(1, h));
 						CGSize shown = CGSizeMake(w * fit, h * fit);
 						g_content.frame = CGRectMake((area.width - shown.width) / 2, (area.height - shown.height) / 2, shown.width, shown.height);
 						g_content.superlayer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);

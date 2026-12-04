@@ -269,3 +269,23 @@ at 100%), refresh rate left to the headset.
 - The old "start Tidepool before putting the headset on" workaround no longer applies: between VR sessions
   WiVRn's server will exit on headset wakes regardless, and Tidepool reconnects to the new one.
 - Not yet checked: the lobby's passthrough between sessions; the retry path against a real server restart.
+
+# Bad poses under GPU load; mirror crop (2026-12-04)
+
+- Report: in a long menger sponge session, near the fractal (GPU very stressed), turning the head gave many frames
+  at a pose wildly different from the head's; also several brief flickers in one eye (or both).
+- Log: the page painted ~15/s, and with 2 frames in flight its paints arrived ~125 ms (18-25 frames at 120 Hz)
+  after their poses. Only the last 16 sent poses were kept, so every older paint (713 of them, in 24 seconds) was
+  submitted with the current pose instead of its own: the image swung with the head.
+- Fix: 512 poses are kept (~4 s at 120 Hz), and a tagged paint whose pose is gone anyway is no longer shown with
+  another pose.
+- Reproduced with `pose-cube.html?load=5000` (new: a full-screen background shader looping N times per pixel) and
+  --debug-fake-views: 12.7 paints/s, frame age mean 23 max 31 frames, none too old after the fix.
+- Latency under load: pose to paint 160 ms at 2 frames in flight; --max-frames-in-flight=1 halves it (81 ms) but
+  paints 15% fewer frames (10.8/s). Default left at 2.
+- Flickers: nothing in Tidepool's log (no black frames, no copy fallbacks; a few dropped frames under load). WiVRn's
+  log for the heavy stretches shows the headset decoding slowly (p95 up to 37 ms, bitrate up to 145 Mbit/s) and
+  repeating or skipping hundreds of frames per 10 s (once 1085 repeated, 921 skipped). Each eye is its own video
+  stream, so a frame skipped in one stream and not the other would show in one eye only. The mis-posed frames
+  above may also have looked like flickers.
+- The left eye mirror now fills the window (center crop) instead of fitting.
