@@ -3,7 +3,7 @@
 import { BrowserWindow, ipcMain } from "electron";
 import path from "node:path";
 import { log } from "./log";
-import { PageArea, ShellChannels, ShellInputEvent, ShellState } from "./shell-protocol";
+import { GlassRect, PageArea, ShellChannels, ShellInputEvent, ShellState } from "./shell-protocol";
 
 export interface ShellHandlers
 {
@@ -13,6 +13,8 @@ export interface ShellHandlers
 	back(): void;
 	forward(): void;
 	exitVr(): void;
+	connectHeadset(): void;
+	glass(rects: GlassRect[]): void;
 	pageArea(area: PageArea): void;
 	input(event: ShellInputEvent): void;
 	closed(): void;
@@ -37,6 +39,12 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 		minHeight: 320,
 		title: "Tidepool",
 		useContentSize: true,
+		// A Safari-like toolbar: the traffic lights sit in it, and the window's material shows through the web view
+		// (transparent there) behind the native glass capsules.
+		titleBarStyle: "hidden",
+		trafficLightPosition: { x: 20, y: 19 },
+		vibrancy: "titlebar",
+		visualEffectState: "followWindow",
 		// Automated tests open the window without taking focus.
 		show: !process.env.TIDEPOOL_INACTIVE,
 		webPreferences: {
@@ -56,6 +64,8 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 	ipcMain.on(ShellChannels.back, () => handlers.back());
 	ipcMain.on(ShellChannels.forward, () => handlers.forward());
 	ipcMain.on(ShellChannels.exitVr, () => handlers.exitVr());
+	ipcMain.on(ShellChannels.connectHeadset, () => handlers.connectHeadset());
+	ipcMain.on(ShellChannels.glass, (_e, rects: GlassRect[]) => handlers.glass(rects));
 	ipcMain.on(ShellChannels.pageArea, (_e, area: PageArea) => handlers.pageArea(area));
 	ipcMain.on(ShellChannels.pageFocus, (_e, focused: boolean) =>
 	{

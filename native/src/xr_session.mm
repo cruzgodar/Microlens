@@ -157,6 +157,7 @@ namespace
 	std::atomic<bool> g_fakeViews { false };     // debug: synthetic page views while the real ones are invalid
 	std::atomic<bool> g_pageXr { false };       // the page has a WebXR session (else its surface is a 2D page)
 	std::atomic<uint64_t> g_pageXrGeneration { 0 }; // bumped each time the page enters VR: one headset session each
+	std::atomic<bool> g_probeNow { false };     // look for the headset now rather than at the next 2 s probe
 	std::atomic<int> g_maxInFlight { 2 };        // page frames sent but not yet painted; 0 = unlimited
 	std::atomic<double> g_paintWaitMs { 3.0 };   // longest wait for a late paint at target age 1 (capped at 0.4 periods)
 	std::atomic<int> g_pacing { 0 };             // frame pacing: 0 auto, 1 or 2 fixed target age, -1 newest paint
@@ -184,8 +185,16 @@ namespace
 		}
 	}
 
+	// Set while looking for the headset, whose failed attempts would otherwise log every 2 s.
+	thread_local bool g_quiet = false;
+
 	__attribute__((format(printf, 1, 2))) void logf(const char* fmt, ...)
 	{
+		if (g_quiet)
+		{
+			return;
+		}
+
 		char buf[1024];
 		va_list args;
 		va_start(args, fmt);
@@ -1546,6 +1555,15 @@ namespace
 	// held from before would be talking to the old one.
 	bool connect(Session& s)
 	{
+		// Debug: TIDEPOOL_DEBUG_HEADSET_AFTER=N acts as if the headset connects N s after the thread starts.
+		static Clock::time_point started = Clock::now();
+		static const char* after = getenv("TIDEPOOL_DEBUG_HEADSET_AFTER");
+		if (after && Clock::now() - started < std::chrono::duration<double>(atof(after)))
+		{
+			setError("xrCreateInstance: XR_ERROR_RUNTIME_UNAVAILABLE (TIDEPOOL_DEBUG_HEADSET_AFTER)");
+			return false;
+		}
+
 		return createInstance(s) && createSystem(s);
 	}
 
@@ -1594,123 +1612,184 @@ namespace
 			Session s;
 			Counters c;
 
-			// Connect once at startup for the eye size; the app quits if there's no headset.
-			bool connected = connect(s);
-			if (connected)
+			// Whether the headset is connected to WiVRn, as last seen (-1 not yet known). While it isn't, it's looked for
+			// every 2 s: a failed attempt costs little and WiVRn doesn't log it, but a successful one shows up in its log
+			// as a client, so once it's connected it's only checked again when the page enters VR.
+			int headsetSeen = -1;
+			bool announced = false;
+			auto seen = [&](bool connected)
 			{
-				announce(s);
-				disconnect(s);
-				setState("STANDBY");
-				emit("state", "STANDBY");
-				logf("frame thread running; it connects to WiVRn and starts a headset session when the page enters VR");
-				Clock::time_point exitDeadline {};
-				uint64_t attemptGeneration = 0;
-				Clock::time_point attemptDeadline {};
-				Clock::time_point retryAt {};
-				while (true)
+				if (!announced && connected)
 				{
-					if (s.instance != XR_NULL_HANDLE && !pollEvents(s))
+					announce(s);
+					announced = true;
+				}
+
+				if (headsetSeen != (int)connected)
+				{
+					headsetSeen = connected;
+					emit("headset", connected ? "connected" : "unavailable");
+				}
+			};
+
+			// Connect once at startup for the eye size. Without a headset yet, the page opens at a stand-in size.
+			bool connected = connect(s);
+			if (!connected)
+			{
+				std::string error;
+				{
+					std::lock_guard<std::mutex> lock(g_mutex);
+					error = g_stats.lastError;
+				}
+
+				logf("no headset yet (%s); looking for it every 2 s", error.c_str());
+			}
+
+			seen(connected);
+			disconnect(s);
+			setState("STANDBY");
+			emit("state", "STANDBY");
+			logf("frame thread running; it connects to WiVRn and starts a headset session when the page enters VR");
+			Clock::time_point exitDeadline {};
+			uint64_t attemptGeneration = 0;
+			Clock::time_point attemptDeadline {};
+			Clock::time_point retryAt {};
+			Clock::time_point probeAt = Clock::now() + std::chrono::seconds(2);
+			while (true)
+			{
+				if (s.instance != XR_NULL_HANDLE && !pollEvents(s))
+				{
+					bool requested = s.exitRequested;
+					disconnect(s);
+					setState("STANDBY");
+					emit("state", "STANDBY");
+					if (!requested)
 					{
-						bool requested = s.exitRequested;
-						disconnect(s);
-						setState("STANDBY");
-						emit("state", "STANDBY");
-						if (!requested)
-						{
-							emit("ended", "instance lost");
-						}
+						emit("ended", "instance lost");
+					}
+				}
+
+				// One session per page VR generation: the page entering VR again gets a new one, but a session the
+				// runtime ended isn't recreated while the page is still leaving VR. Connecting is retried for 20 s
+				// (WiVRn's server may be restarting, or the headset reconnecting).
+				bool stopping = g_stopRequested;
+				uint64_t wanted = g_pageXr ? g_pageXrGeneration.load() : 0;
+				bool sessionWanted = !stopping && wanted != 0 && wanted != s.servedGeneration;
+				Clock::time_point now = Clock::now();
+				if (sessionWanted && s.session == XR_NULL_HANDLE && now >= retryAt)
+				{
+					// Retries are quiet until they succeed.
+					bool retry = attemptGeneration == wanted;
+					if (!retry)
+					{
+						attemptGeneration = wanted;
+						attemptDeadline = now + std::chrono::seconds(20);
 					}
 
-					// One session per page VR generation: the page entering VR again gets a new one, but a session the
-					// runtime ended isn't recreated while the page is still leaving VR. Connecting is retried for 20 s
-					// (WiVRn's server may be restarting, or the headset reconnecting).
-					bool stopping = g_stopRequested;
-					uint64_t wanted = g_pageXr ? g_pageXrGeneration.load() : 0;
-					Clock::time_point now = Clock::now();
-					if (!stopping && wanted != 0 && wanted != s.servedGeneration && s.session == XR_NULL_HANDLE && now >= retryAt)
+					c = Counters {};
+					c.pushCountAtStart = surfacePushCount();
+					g_quiet = retry;
+					bool reached = connect(s);
+					g_quiet = false;
+					if (reached && retry)
 					{
-						if (attemptGeneration != wanted)
-						{
-							attemptGeneration = wanted;
-							attemptDeadline = now + std::chrono::seconds(20);
-						}
-
-						c = Counters {};
-						c.pushCountAtStart = surfacePushCount();
-						if (connect(s) && createSession(s))
-						{
-							s.servedGeneration = wanted;
-							logf("headset session created for the page's VR session");
-						}
-
-						else
-						{
-							disconnect(s);
-							if (now >= attemptDeadline)
-							{
-								s.servedGeneration = wanted;
-								emit("ended", "couldn't connect to WiVRn and the headset within 20 s");
-							}
-
-							else
-							{
-								retryAt = now + std::chrono::milliseconds(500);
-							}
-						}
+						logf("connected to WiVRn and the headset");
 					}
 
-					if (s.session != XR_NULL_HANDLE && !s.exitRequested && (stopping || wanted != s.servedGeneration))
+					seen(reached);
+					if (reached && createSession(s))
 					{
-						s.exitRequested = true;
-						exitDeadline = Clock::now() + std::chrono::seconds(3);
-						if (s.sessionRunning)
-						{
-							check(xrRequestExitSession(s.session), "xrRequestExitSession");
-						}
-
-						else
-						{
-							destroySession(s);
-						}
-					}
-
-					if (s.session != XR_NULL_HANDLE && s.exitRequested && Clock::now() > exitDeadline)
-					{
-						logf("headset session did not exit within 3 s, destroying it anyway");
-						destroySession(s);
-					}
-
-					// No session, no connection.
-					if (s.session == XR_NULL_HANDLE && s.instance != XR_NULL_HANDLE)
-					{
-						disconnect(s);
-					}
-
-					if (stopping && s.session == XR_NULL_HANDLE)
-					{
-						break;
-					}
-
-					if (s.sessionRunning)
-					{
-						renderFrame(s, c);
+						s.servedGeneration = wanted;
+						logf("headset session created for the page's VR session");
 					}
 
 					else
 					{
-						std::this_thread::sleep_for(std::chrono::milliseconds(10));
+						disconnect(s);
+						if (now >= attemptDeadline)
+						{
+							s.servedGeneration = wanted;
+							emit("ended", "couldn't connect to WiVRn and the headset within 20 s");
+						}
+
+						else
+						{
+							retryAt = now + std::chrono::milliseconds(500);
+						}
+					}
+				}
+
+				// Looking for the headset while it isn't connected and nothing else is going on.
+				if (g_probeNow.exchange(false))
+				{
+					probeAt = now;
+				}
+
+				if (!stopping && !sessionWanted && headsetSeen == 0 && s.instance == XR_NULL_HANDLE && now >= probeAt)
+				{
+					g_quiet = true;
+					bool reached = connect(s);
+					g_quiet = false;
+					if (reached)
+					{
+						logf("headset connected to WiVRn");
 					}
 
-					reportStats(s, c);
+					seen(reached);
+					g_quiet = true;
+					disconnect(s);
+					g_quiet = false;
+					probeAt = now + std::chrono::seconds(2);
 				}
+
+				if (s.session != XR_NULL_HANDLE && !s.exitRequested && (stopping || wanted != s.servedGeneration))
+				{
+					s.exitRequested = true;
+					exitDeadline = Clock::now() + std::chrono::seconds(3);
+					if (s.sessionRunning)
+					{
+						check(xrRequestExitSession(s.session), "xrRequestExitSession");
+					}
+
+					else
+					{
+						destroySession(s);
+					}
+				}
+
+				if (s.session != XR_NULL_HANDLE && s.exitRequested && Clock::now() > exitDeadline)
+				{
+					logf("headset session did not exit within 3 s, destroying it anyway");
+					destroySession(s);
+				}
+
+				// No session, no connection.
+				if (s.session == XR_NULL_HANDLE && s.instance != XR_NULL_HANDLE)
+				{
+					disconnect(s);
+				}
+
+				if (stopping && s.session == XR_NULL_HANDLE)
+				{
+					break;
+				}
+
+				if (s.sessionRunning)
+				{
+					renderFrame(s, c);
+				}
+
+				else
+				{
+					std::this_thread::sleep_for(std::chrono::milliseconds(10));
+				}
+
+				reportStats(s, c);
 			}
 
 			disconnect(s);
-			if (connected)
-			{
-				// A clean quit: errors from earlier sessions aren't the exit's.
-				setError("");
-			}
+			// A clean quit: errors from earlier sessions or probes aren't the exit's.
+			setError("");
 		}
 
 		std::string error;
@@ -1790,6 +1869,11 @@ namespace xr
 		}
 
 		g_pageXr = active;
+	}
+
+	void probeHeadset()
+	{
+		g_probeNow = true;
 	}
 
 	void setMaxFramesInFlight(int frames)

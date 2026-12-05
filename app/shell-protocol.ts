@@ -8,6 +8,8 @@ export const ShellChannels = {
 	back: "shell:back",
 	forward: "shell:forward",
 	exitVr: "shell:exit-vr",
+	connectHeadset: "shell:connect-headset",
+	glass: "shell:glass",             // GlassRect[]
 	pageArea: "shell:page-area",      // PageArea
 	pageFocus: "shell:page-focus",    // boolean: the page area (not the URL bar) has keyboard focus
 	input: "shell:input",             // ShellInputEvent
@@ -28,7 +30,24 @@ export interface ShellState
 	// No page yet: it loads once the headset session reports its eye size.
 	waiting: boolean;
 	headset: string;      // OpenXR session state, or why there is none
+	link: HeadsetLink;
+	// Native liquid glass shows behind the shapes sent with glass() (else the toolbar draws its own).
+	glass: boolean;
 	recentUrls: string[];
+}
+
+// Whether the headset is connected to WiVRn: "connecting" while starting WiVRn (and its client over USB) again.
+export type HeadsetLink = "off" | "starting" | "connecting" | "connected" | "unavailable";
+
+// A glass shape behind the toolbar, in points from the window's top-left corner.
+export interface GlassRect
+{
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	radius: number;
+	tinted: boolean;
 }
 
 // The page area in the shell window, in points (CSS px of the shell) from its top-left corner.
@@ -64,6 +83,8 @@ export interface ShellBridge
 	back(): void;
 	forward(): void;
 	exitVr(): void;
+	connectHeadset(): void;
+	glass(rects: GlassRect[]): void;
 	pageArea(area: PageArea): void;
 	pageFocus(focused: boolean): void;
 	input(event: ShellInputEvent): void;

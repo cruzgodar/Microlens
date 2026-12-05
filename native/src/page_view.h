@@ -5,12 +5,34 @@
 #include <IOSurface/IOSurfaceRef.h>
 
 #include <string>
+#include <vector>
 
 namespace pageview
 {
-	// Adds the page layer on top of the window whose content NSView* is nsView (BrowserWindow.getNativeWindowHandle).
-	// Mouse events pass through it to the shell's web view. Returns an error or "".
+	// Adds the page layer to the window whose content NSView* is nsView (BrowserWindow.getNativeWindowHandle), under
+	// the shell's web view, which gets all mouse events. Returns an error or "".
 	std::string attach(void* nsView);
+
+	// Where attach put the layer, for the log.
+	std::string placement();
+
+	// A liquid glass capsule behind the toolbar, in points from the content view's top-left corner.
+	struct Glass
+	{
+		double x;
+		double y;
+		double width;
+		double height;
+		double radius;
+		bool tinted; // the accent color (the Exit VR button)
+	};
+
+	// Shows these glass shapes, replacing the last ones. False if there's no glass (before macOS 26, or the page
+	// layer couldn't go under the web view).
+	bool setGlass(const std::vector<Glass>& rects);
+
+	// Debug: writes a PNG of the window, as on screen. Returns an error or "".
+	std::string capture(const std::string& path);
 
 	// Where the page area is, in points from the content view's top-left corner.
 	void setFrame(double x, double y, double width, double height);

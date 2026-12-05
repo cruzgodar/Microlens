@@ -8,7 +8,8 @@
 namespace xr
 {
 	// Called on the OpenXR thread. type is "log", "state", "session" (JSON: eyeWidth, eyeHeight, refreshHz,
-	// maxRenderScale; once, at startup), "refresh" (JSON: refreshHz), "frame" (JSON view message for the page, every
+	// maxRenderScale; once, the first time the headset is reached), "headset" ("connected" or "unavailable", when
+	// that changes), "refresh" (JSON: refreshHz), "frame" (JSON view message for the page, every
 	// frame of a headset session), "pose" (JSON, ~10 Hz), "ended" (the runtime ended or couldn't create the headset
 	// session while the page was in VR) or "exited" (always last).
 	using EventFn = std::function<void(const std::string& type, const std::string& message)>;
@@ -72,6 +73,9 @@ namespace xr
 	// Whether the page has a WebXR session. Each time it gets one, a headset session is created, and it is ended
 	// when the page's ends; without one the headset stays in WiVRn's lobby.
 	void setPageXrActive(bool active);
+
+	// Looks for the headset now, if it isn't connected (otherwise that's done every 2 s).
+	void probeHeadset();
 
 	// Queues a vibration (hand 0 left, 1 right; amplitude 0..1) for the OpenXR thread's next frame. Any thread.
 	void applyHaptic(int hand, float amplitude, double durationMs);

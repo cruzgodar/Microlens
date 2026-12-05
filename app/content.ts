@@ -147,6 +147,8 @@ export interface ContentOptions
 	onXrState(active: boolean): void;
 	// URL, title, loading state or history changed.
 	onNavigationState(): void;
+	// The page at this URL couldn't be loaded (not counting loads cut short by another).
+	onLoadFailed(url: string): void;
 	onCursor(cursor: string): void;
 }
 
@@ -177,7 +179,7 @@ export interface ContentWindow
 
 export function createContentWindow(options: ContentOptions): ContentWindow
 {
-	const { url, session, sink, renderScale, onXrState, onNavigationState, onCursor } = options;
+	const { url, session, sink, renderScale, onXrState, onNavigationState, onLoadFailed, onCursor } = options;
 	let { autoEnter, browse } = options;
 	const width = browse.width;
 	const height = browse.height;
@@ -476,9 +478,14 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		log(`[page ${details.level}] ${details.message}`);
 	});
 
-	win.webContents.on("did-fail-load", (_event, code, description, failedUrl) =>
+	win.webContents.on("did-fail-load", (_event, code, description, failedUrl, isMainFrame) =>
 	{
 		log(`page failed to load: ${failedUrl}: ${description} (${code})`);
+		// -3: aborted, as by navigating elsewhere.
+		if (isMainFrame && code !== -3)
+		{
+			onLoadFailed(failedUrl);
+		}
 	});
 
 	// A new document has no WebXR session; lay it out at the browsing size again.

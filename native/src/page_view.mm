@@ -6,6 +6,7 @@
 #include "page_view.h"
 
 #include <algorithm>
+#include <dlfcn.h>
 
 
 // A view that only displays: hit testing returns nil, so clicks and scrolls reach the shell's web view below it.
@@ -31,6 +32,9 @@ namespace
 	const int poolSize = 3;
 
 	TPPageView* g_view = nil;
+	TPPageView* g_glassLayer = nil; // holds the toolbar's glass capsules, between the page and the web view
+	NSMutableArray<NSView*>* g_glass = nil;
+	std::string g_placement;
 	CALayer* g_content = nil;
 	id<MTLDevice> g_device = nil;
 	id<MTLCommandQueue> g_queue = nil;
@@ -96,6 +100,24 @@ namespace
 		return true;
 	}
 
+	bool hasWebContents(NSView* view)
+	{
+		if ([NSStringFromClass([view class]) hasPrefix:@"RenderWidgetHostViewCocoa"])
+		{
+			return true;
+		}
+
+		for (NSView* child in view.subviews)
+		{
+			if (hasWebContents(child))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	id<MTLTexture> wrap(IOSurfaceRef surface, MTLTextureUsage usage)
 	{
 		MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
@@ -124,7 +146,6 @@ namespace pageview
 		}
 
 		CALayer* root = [CALayer layer];
-		root.masksToBounds = YES;
 		root.backgroundColor = CGColorGetConstantColor(kCGColorWhite);
 
 		// Unflipped coordinates (origin bottom-left), where contents are drawn upright. The content layer is pinned to
@@ -139,9 +160,111 @@ namespace pageview
 		g_view = [[TPPageView alloc] initWithFrame:NSZeroRect];
 		g_view.layer = root; // layer-hosting: set before wantsLayer
 		g_view.wantsLayer = YES;
-		g_view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-		[parent addSubview:g_view positioned:NSWindowAbove relativeTo:nil];
+		// The VR mirror overflows the area (it fills it, centered); without this it covers the toolbar. Views don't
+		// clip by default since macOS 14, which also resets the layer's masksToBounds.
+		g_view.clipsToBounds = YES;
+
+		g_glassLayer = [[TPPageView alloc] initWithFrame:parent.bounds];
+		g_glassLayer.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+		g_glass = [NSMutableArray array];
+
+		// Under the shell's web view (transparent where the page and the glass show through), so the toolbar's own
+		// popups draw over the page. Over everything if the web view can't be found.
+		// Chromium draws in the compositor's view, under the web contents view (which takes the events).
+		NSView* web = nil;
+		for (NSView* child in parent.subviews)
+		{
+			if (!web && (hasWebContents(child) || [NSStringFromClass([child class]) containsString:@"CompositorSuperview"]))
+			{
+				web = child;
+			}
+		}
+
+		NSMutableArray<NSString*>* names = [NSMutableArray array];
+		for (NSView* child in parent.subviews)
+		{
+			[names addObject:NSStringFromClass([child class])];
+		}
+
+		if (web)
+		{
+			[parent addSubview:g_view positioned:NSWindowBelow relativeTo:web];
+			[parent addSubview:g_glassLayer positioned:NSWindowBelow relativeTo:web];
+		}
+
+		else
+		{
+			[parent addSubview:g_view positioned:NSWindowAbove relativeTo:nil];
+		}
+
+		g_placement = std::string(web ? "under the web view (" : "over the window, no web view found (") + [[names componentsJoinedByString:@", "] UTF8String] + ")";
+
 		return "";
+	}
+
+	std::string placement()
+	{
+		return g_placement;
+	}
+
+	bool setGlass(const std::vector<Glass>& rects)
+	{
+		if (@available(macOS 26.0, *))
+		{
+			if (!g_glassLayer || !g_glassLayer.superview)
+			{
+				return false;
+			}
+
+			while (g_glass.count > rects.size())
+			{
+				[g_glass.lastObject removeFromSuperview];
+				[g_glass removeLastObject];
+			}
+
+			while (g_glass.count < rects.size())
+			{
+				NSGlassEffectView* glass = [[NSGlassEffectView alloc] initWithFrame:NSZeroRect];
+				[g_glassLayer addSubview:glass];
+				[g_glass addObject:glass];
+			}
+
+			for (size_t i = 0; i < rects.size(); i++)
+			{
+				const Glass& r = rects[i];
+				NSGlassEffectView* glass = (NSGlassEffectView*)g_glass[i];
+				glass.frame = NSMakeRect(r.x, r.y, r.width, r.height);
+				glass.cornerRadius = r.radius;
+				glass.tintColor = r.tinted ? [NSColor controlAccentColor] : nil;
+			}
+
+			return true;
+		}
+
+		return false;
+	}
+
+	std::string capture(const std::string& path)
+	{
+		// Debug only: an app may capture its own windows without the Screen Recording permission. The call is gone
+		// from the SDK, but not from CoreGraphics.
+		using CreateImage = CGImageRef (*)(CGRect, uint32_t, uint32_t, uint32_t);
+		CreateImage create = (CreateImage)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+		if (!g_view || !g_view.window || !create)
+		{
+			return "unavailable";
+		}
+
+		CGImageRef image = create(CGRectNull, 8 /* kCGWindowListOptionIncludingWindow */, (uint32_t)g_view.window.windowNumber, 0);
+		if (!image)
+		{
+			return "no image";
+		}
+
+		NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
+		CGImageRelease(image);
+		NSData* png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+		return [png writeToFile:[NSString stringWithUTF8String:path.c_str()] atomically:YES] ? "" : "write failed";
 	}
 
 	void setFrame(double x, double y, double width, double height)
@@ -271,7 +394,10 @@ namespace pageview
 	void detach()
 	{
 		[g_view removeFromSuperview];
+		[g_glassLayer removeFromSuperview];
 		g_view = nil;
+		g_glassLayer = nil;
+		g_glass = nil;
 		g_content = nil;
 		releasePool();
 	}

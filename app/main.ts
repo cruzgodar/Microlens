@@ -1,7 +1,7 @@
 // Electron main. Opens the browser window, runs the addon's OpenXR thread until quit (a headset session only while
-// the page is in VR), and once it reports the eye size, renders the page (--url=..., else the last URL, else test-pages/stereo-colors.html) in a hidden
-// offscreen window shown in the browser window's page area. --no-xr skips OpenXR (browser only, for working without
-// the headset).
+// the page is in VR), and once it reports the eye size (or says the headset isn't connected yet), renders the page
+// (--url=..., else the last URL, else test-pages/stereo-colors.html) in a hidden offscreen window shown in the browser
+// window's page area. --no-xr skips OpenXR (browser only, for working without the headset).
 import { app, Menu, MenuItemConstructorOptions, powerSaveBlocker, screen, WebContents } from "electron";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,7 +10,7 @@ import { BrowseSize, ContentWindow, createContentWindow, SessionInfo, SurfaceInf
 import { ensureServer, prepareHeadset } from "./headset";
 import { log, logFilePath } from "./log";
 import { createShellWindow, Shell } from "./shell";
-import type { PageArea, ShellState } from "./shell-protocol";
+import type { GlassRect, HeadsetLink, PageArea, ShellState } from "./shell-protocol";
 
 // Pages are local test content or the user's own dev server; the CSP warning is noise in our logs.
 process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = "true";
@@ -30,7 +30,7 @@ interface HelloInfo
 
 interface XrEvent
 {
-	type: "log" | "state" | "session" | "refresh" | "frame" | "pose" | "ended" | "exited";
+	type: "log" | "state" | "session" | "headset" | "refresh" | "frame" | "pose" | "ended" | "exited";
 	message: string;
 }
 
@@ -105,6 +105,10 @@ interface Addon
 	pageViewSetFrame(x: number, y: number, width: number, height: number): void;
 	pageViewSetHidden(hidden: boolean): void;
 	pageViewScale(): number;
+	pageViewPlacement(): string;
+	setGlass(rects: GlassRect[]): boolean;
+	captureWindow(path: string): string;
+	probeHeadset(): void;
 }
 
 const defaultUrl = pathToFileURL(path.join(__dirname, "..", "test-pages", "stereo-colors.html")).href;
@@ -137,6 +141,8 @@ interface SavedState
 {
 	lastUrl?: string;
 	recentUrls?: string[];
+	// The headset's per-eye size, for opening the page before it connects.
+	eyeSize?: { width: number; height: number };
 }
 
 const statePath = path.join(app.getPath("userData"), "tidepool-state.json");
@@ -159,7 +165,12 @@ const saved = loadState();
 function rememberUrl(url: string): void
 {
 	saved.lastUrl = url;
-	saved.recentUrls = [url, ...(saved.recentUrls ?? []).filter((u) => u !== url)].slice(0, 20);
+	saved.recentUrls = [url, ...(saved.recentUrls ?? []).filter((u) => u !== url)].slice(0, 50);
+	saveState();
+}
+
+function saveState(): void
+{
 	try
 	{
 		fs.mkdirSync(path.dirname(statePath), { recursive: true });
@@ -225,6 +236,9 @@ let xrRunning = false;
 let quitting = false;
 let pageInXr = false;
 let headsetState = noXr ? "off" : "starting";
+let headsetLink: HeadsetLink = noXr ? "off" : "starting";
+let connecting = false;
+let glass = false;
 let pageArea: PageArea | undefined;
 
 function checkEnvironment(): boolean
@@ -247,12 +261,7 @@ function checkEnvironment(): boolean
 	const info = addon.hello();
 
 	log(`addon ${info.addon}, loader version ${info.loaderVersion}, ARC ${info.arc ? "on" : "OFF"}, Metal device ${info.metalDevice}`);
-	log(`user temp dir ${info.userTempDir}, WiVRn socket ${info.wivrnSocket ? "found" : "NOT found"}`);
-
-	if (!info.wivrnSocket)
-	{
-		log("WiVRn server socket not found. Is WiVRn.app running? If this terminal's temp dir looks unusual (e.g. ends in com.apple.shortcuts.mac-helper/), quit and reopen the terminal app.");
-	}
+	log(`user temp dir ${info.userTempDir}, WiVRn socket ${info.wivrnSocket ? "found" : "not found yet (WiVRn is started next)"}`);
 
 	log(`xrEnumerateInstanceExtensionProperties: ${info.enumerateResult}`);
 	return info.enumerateResult === "XR_SUCCESS" && info.metalEnable === true;
@@ -269,7 +278,36 @@ function onXrEvent(event: XrEvent): void
 	{
 		const session: SessionInfo = JSON.parse(event.message);
 		log(`[xr] session: eye ${session.eyeWidth}x${session.eyeHeight}, ${session.refreshHz.toFixed(2)} Hz`);
+		if (saved.eyeSize?.width !== session.eyeWidth || saved.eyeSize?.height !== session.eyeHeight)
+		{
+			saved.eyeSize = { width: session.eyeWidth, height: session.eyeHeight };
+			saveState();
+		}
+
 		openContent(session);
+	}
+
+	// Whether the headset is connected to WiVRn. Without it at startup, the page opens at the last eye size seen.
+	else if (event.type === "headset")
+	{
+		headsetLink = event.message === "connected" ? "connected" : "unavailable";
+		log(`[xr] headset ${headsetLink === "connected" ? "connected" : "not connected to WiVRn"}`);
+		if (headsetLink === "unavailable")
+		{
+			if (!contentWindow)
+			{
+				const eye = saved.eyeSize ?? { width: 2064, height: 2162 };
+				log(`opening the page at the last eye size seen, ${eye.width}x${eye.height}`);
+				openContent({ eyeWidth: eye.width, eyeHeight: eye.height, refreshHz: refreshRate || 90 });
+			}
+
+			if (pageInXr)
+			{
+				connectHeadset();
+			}
+		}
+
+		sendState();
 	}
 
 	else if (event.type === "refresh")
@@ -345,12 +383,27 @@ function openContent(session: SessionInfo): void
 			addon.setPageXrActive(active);
 			if (active && !noXr)
 			{
-				ensureServer().catch((error: unknown) => log(`checking WiVRn failed: ${String(error)}`));
+				if (headsetLink === "unavailable")
+				{
+					connectHeadset();
+				}
+
+				else
+				{
+					ensureServer().catch((error: unknown) => log(`checking WiVRn failed: ${String(error)}`));
+				}
 			}
 
 			sendState();
 		},
 		onNavigationState: sendState,
+		onLoadFailed(url)
+		{
+			// Not suggested again.
+			saved.recentUrls = (saved.recentUrls ?? []).filter((u) => u !== url);
+			saveState();
+			sendState();
+		},
 		onCursor(cursor)
 		{
 			shell?.sendCursor(cursor);
@@ -371,6 +424,26 @@ function browseSize(): BrowseSize
 	};
 }
 
+// Starts WiVRn's server if it isn't running and, over USB, the headset's WiVRn client, then looks for the headset.
+function connectHeadset(): void
+{
+	if (noXr || connecting)
+	{
+		return;
+	}
+
+	connecting = true;
+	sendState();
+	prepareHeadset()
+		.catch((error: unknown) => log(`connecting the headset failed: ${String(error)}`))
+		.finally(() =>
+		{
+			connecting = false;
+			addon.probeHeadset();
+			sendState();
+		});
+}
+
 // --- browser window ---
 
 function sendState(): void
@@ -384,6 +457,8 @@ function sendState(): void
 		pageInXr,
 		waiting: !contentWindow,
 		headset: headsetState,
+		link: connecting ? "connecting" : headsetLink,
+		glass,
 		recentUrls: saved.recentUrls ?? [],
 	};
 	shell?.sendState(state);
@@ -432,6 +507,11 @@ function openShell(): void
 		{
 			contentWindow?.exitVr();
 		},
+		connectHeadset,
+		glass(rects)
+		{
+			addon.setGlass(rects);
+		},
 		pageArea(area)
 		{
 			pageArea = area;
@@ -451,7 +531,25 @@ function openShell(): void
 
 	addon.pageViewAttach(shell.window.getNativeWindowHandle());
 	addon.pageViewSetHidden(true);
-	log(`page view attached (backing scale ${addon.pageViewScale()})`);
+	glass = addon.setGlass([]);
+	log(`page view attached ${addon.pageViewPlacement()}, backing scale ${addon.pageViewScale()}, liquid glass ${glass ? "on" : "unavailable"}`);
+	if (process.env.TIDEPOOL_CAPTURE)
+	{
+		// Debug: PNGs of the window every 2 s, as on screen (without the toolbar's web content, which is drawn
+		// out of process) and of the toolbar's web content.
+		setInterval(() =>
+		{
+			const file = process.env.TIDEPOOL_CAPTURE!;
+			const error = addon.captureWindow(file);
+			if (error)
+			{
+				log(`window capture: ${error}`);
+			}
+
+			shell?.window.webContents.capturePage().then((image) => fs.writeFileSync(file.replace(".png", "-web.png"), image.toPNG()));
+		}, 2000);
+	}
+
 	Menu.setApplicationMenu(buildMenu());
 }
 
@@ -549,11 +647,6 @@ app.whenReady().then(async () =>
 {
 	try
 	{
-		if (!noXr)
-		{
-			await prepareHeadset();
-		}
-
 		if (!checkEnvironment() && !noXr)
 		{
 			log("no usable OpenXR runtime, quitting");
@@ -592,6 +685,8 @@ app.whenReady().then(async () =>
 			return;
 		}
 
+		// The window is up meanwhile, saying WiVRn is starting.
+		await prepareHeadset();
 		xrRunning = addon.start(onXrEvent);
 		log(`OpenXR thread ${xrRunning ? "started" : "FAILED to start"}`);
 	}

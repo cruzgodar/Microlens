@@ -422,6 +422,41 @@ static Napi::Value PageViewSetHidden(const Napi::CallbackInfo& info)
 	return info.Env().Undefined();
 }
 
+static Napi::Value PageViewPlacement(const Napi::CallbackInfo& info)
+{
+	return Napi::String::New(info.Env(), pageview::placement());
+}
+
+// setGlass([{ x, y, width, height, radius, tinted }]): returns whether there is glass.
+static Napi::Value SetGlass(const Napi::CallbackInfo& info)
+{
+	std::vector<pageview::Glass> rects;
+	if (info.Length() > 0 && info[0].IsArray())
+	{
+		Napi::Array list = info[0].As<Napi::Array>();
+		for (uint32_t i = 0; i < list.Length(); i++)
+		{
+			Napi::Object o = list.Get(i).As<Napi::Object>();
+			auto n = [&](const char* key) { Napi::Value v = o.Get(key); return v.IsNumber() ? v.As<Napi::Number>().DoubleValue() : 0.0; };
+			rects.push_back({ n("x"), n("y"), n("width"), n("height"), n("radius"), o.Get("tinted").ToBoolean().Value() });
+		}
+	}
+
+	return Napi::Boolean::New(info.Env(), pageview::setGlass(rects));
+}
+
+static Napi::Value CaptureWindow(const Napi::CallbackInfo& info)
+{
+	std::string path = info.Length() > 0 && info[0].IsString() ? info[0].As<Napi::String>().Utf8Value() : "";
+	return Napi::String::New(info.Env(), pageview::capture(path));
+}
+
+static Napi::Value ProbeHeadset(const Napi::CallbackInfo& info)
+{
+	xr::probeHeadset();
+	return info.Env().Undefined();
+}
+
 static Napi::Value PageViewScale(const Napi::CallbackInfo& info)
 {
 	return Napi::Number::New(info.Env(), pageview::scale());
@@ -445,6 +480,10 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("pageViewSetFrame", Napi::Function::New(env, PageViewSetFrame));
 	exports.Set("pageViewSetHidden", Napi::Function::New(env, PageViewSetHidden));
 	exports.Set("pageViewScale", Napi::Function::New(env, PageViewScale));
+	exports.Set("pageViewPlacement", Napi::Function::New(env, PageViewPlacement));
+	exports.Set("setGlass", Napi::Function::New(env, SetGlass));
+	exports.Set("captureWindow", Napi::Function::New(env, CaptureWindow));
+	exports.Set("probeHeadset", Napi::Function::New(env, ProbeHeadset));
 	exports.Set("applyHaptic", Napi::Function::New(env, ApplyHaptic));
 	exports.Set("inspectSurface", Napi::Function::New(env, InspectSurface));
 	exports.Set("submitSurface", Napi::Function::New(env, SubmitSurface));
