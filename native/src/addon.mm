@@ -430,7 +430,8 @@ static Napi::Value PageViewPlacement(const Napi::CallbackInfo& info)
 	return Napi::String::New(info.Env(), pageview::placement());
 }
 
-// setGlass([{ x, y, width, height, radius, tint, interactive, glow, image, tips }]): returns whether there is glass.
+// setGlass([{ x, y, width, height, radius, tint, interactive, glow, image, tips, highlight }]): returns whether there
+// is glass.
 static Napi::Value SetGlass(const Napi::CallbackInfo& info)
 {
 	std::vector<pageview::Glass> rects;
@@ -454,11 +455,32 @@ static Napi::Value SetGlass(const Napi::CallbackInfo& info)
 				}
 			}
 
+			if (o.Get("highlight").IsBoolean())
+			{
+				glass.highlight = o.Get("highlight").ToBoolean().Value() ? 1 : 0;
+			}
+
 			rects.push_back(glass);
 		}
 	}
 
 	return Napi::Boolean::New(info.Env(), pageview::setGlass(rects));
+}
+
+// symbolImage(name, pointSize, weight): an SF Symbol as { dataUrl, width, height } (see page_view.h); weight is
+// NSFontWeight's (0 regular, 0.23 medium).
+static Napi::Value SymbolImage(const Napi::CallbackInfo& info)
+{
+	Napi::Env env = info.Env();
+	std::string name = info.Length() > 0 && info[0].IsString() ? info[0].As<Napi::String>().Utf8Value() : "";
+	double size = info.Length() > 1 ? info[1].ToNumber().DoubleValue() : 13;
+	double weight = info.Length() > 2 ? info[2].ToNumber().DoubleValue() : 0;
+	pageview::Symbol symbol = pageview::symbolImage(name, size, weight);
+	Napi::Object out = Napi::Object::New(env);
+	out.Set("dataUrl", symbol.dataUrl);
+	out.Set("width", symbol.width);
+	out.Set("height", symbol.height);
+	return out;
 }
 
 static Napi::Value CaptureWindow(const Napi::CallbackInfo& info)
@@ -643,7 +665,7 @@ static Napi::Value SetOverscrollColor(const Napi::CallbackInfo& info)
 }
 
 // setScrollMetrics(x, y, contentWidth, contentHeight, viewWidth, viewHeight, dark): the page's scroll, for the scroll
-// bars drawn while rubber-banding (see page_view.h).
+// bars drawn over it (see page_view.h).
 static Napi::Value SetScrollMetrics(const Napi::CallbackInfo& info)
 {
 	auto number = [&](size_t i) { return info.Length() > i ? info[i].ToNumber().DoubleValue() : 0.0; };
@@ -651,35 +673,11 @@ static Napi::Value SetScrollMetrics(const Napi::CallbackInfo& info)
 	return info.Env().Undefined();
 }
 
-// rubberbandEvents(onStretched): called with true as the page starts to stretch past an edge, false once it's back.
-static Napi::Value RubberbandEvents(const Napi::CallbackInfo& info)
+// setScrollerHover(axis): which scroll bar the mouse is over (0 none, 1 vertical, 2 horizontal).
+static Napi::Value SetScrollerHover(const Napi::CallbackInfo& info)
 {
-	Napi::Env env = info.Env();
-	if (info.Length() < 1 || !info[0].IsFunction())
-	{
-		Napi::TypeError::New(env, "rubberbandEvents(onStretched) needs a callback").ThrowAsJavaScriptException();
-		return env.Undefined();
-	}
-
-	auto tsfn = std::make_shared<Napi::ThreadSafeFunction>(
-		Napi::ThreadSafeFunction::New(env, info[0].As<Napi::Function>(), "tidepool-rubberband", 0, 1));
-	tsfn->Unref(env);
-	rubberband::setStretchHandler([tsfn](bool stretched)
-	{
-		auto* value = new bool(stretched);
-		napi_status status = tsfn->NonBlockingCall(value, [](Napi::Env env, Napi::Function callback, bool* value)
-		{
-			bool stretched = *value;
-			delete value;
-			callback.Call({ Napi::Boolean::New(env, stretched) });
-		});
-
-		if (status != napi_ok)
-		{
-			delete value;
-		}
-	});
-	return env.Undefined();
+	pageview::setScrollerHover(info.Length() > 0 ? info[0].ToNumber().Int32Value() : 0);
+	return info.Env().Undefined();
 }
 
 static Napi::Value PageViewScale(const Napi::CallbackInfo& info)
@@ -716,7 +714,8 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("setRubberbandEnabled", Napi::Function::New(env, SetRubberbandEnabled));
 	exports.Set("setOverscrollColor", Napi::Function::New(env, SetOverscrollColor));
 	exports.Set("setScrollMetrics", Napi::Function::New(env, SetScrollMetrics));
-	exports.Set("rubberbandEvents", Napi::Function::New(env, RubberbandEvents));
+	exports.Set("symbolImage", Napi::Function::New(env, SymbolImage));
+	exports.Set("setScrollerHover", Napi::Function::New(env, SetScrollerHover));
 	exports.Set("setSwipeEdges", Napi::Function::New(env, SetSwipeEdges));
 	exports.Set("testSendEvent", Napi::Function::New(env, TestSendEvent));
 	exports.Set("applyHaptic", Napi::Function::New(env, ApplyHaptic));

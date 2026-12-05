@@ -44,6 +44,8 @@ namespace pageview
 			std::string text;
 		};
 		std::vector<Tip> tips; // tooltips, in points from the glass's top-left corner
+		// Plain glass the shell lightens while the mouse is over it (the URL field): -1 if it doesn't, else 0 or 1.
+		int highlight = -1;
 	};
 
 	// Shows these glass shapes, replacing the last ones. False if there's no glass (before macOS 26, or the page
@@ -73,10 +75,23 @@ namespace pageview
 	// The color past the page's edges while rubber-banding: its background (sRGB, 0 to 1).
 	void setOverscrollColor(double red, double green, double blue);
 
-	// The page's scroll position and size, and its viewport's (points), for the scroll bars drawn while rubber-banding:
-	// the page's own move with its picture, so they're hidden meanwhile and these, which shrink instead, shown. Light
-	// bars on a dark page.
+	// The page's scroll position and size, and its viewport's (CSS pixels), for the scroll bars drawn over it in place
+	// of its own (hidden): shown while it scrolls or stretches, and shrinking as it stretches. Light bars on a dark
+	// page.
 	void setScrollMetrics(double x, double y, double contentWidth, double contentHeight, double viewWidth, double viewHeight, bool dark);
+
+	// Which scroll bar the mouse is over (0 none, 1 vertical, 2 horizontal): it widens on a track.
+	void setScrollerHover(int axis);
+
+	// An SF Symbol drawn in black on clear, as a PNG data URL at 2x, with its size in points ("" if there's no such
+	// symbol). For the shell's icons (masks), so they're the system's own.
+	struct Symbol
+	{
+		std::string dataUrl;
+		double width = 0;
+		double height = 0;
+	};
+	Symbol symbolImage(const std::string& name, double pointSize, double weight);
 
 	// The window's backing scale factor (2 on Retina), or 1 before attach.
 	double scale();

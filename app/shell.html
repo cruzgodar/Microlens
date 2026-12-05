@@ -331,6 +331,22 @@
 			caret-color: transparent;
 		}
 
+		/* While sliding, the selection is drawn on the sliding text (fading in), and the field's own is hidden. */
+		#field.sliding #url::selection
+		{
+			background: transparent;
+		}
+
+		#url-display.selected span
+		{
+			background: var(--selection);
+		}
+
+		#field.moving.focused #url-host
+		{
+			transition: background-color 0.3s ease-out;
+		}
+
 
 		#favicon
 		{
@@ -339,9 +355,35 @@
 			left: 0;
 			width: 16px;
 			height: 16px;
+			display: grid;
+			place-items: center;
+			pointer-events: none;
+		}
+
+		#favicon-image
+		{
+			width: 16px;
+			height: 16px;
 			border-radius: 3px;
 			object-fit: contain;
-			pointer-events: none;
+		}
+
+		#favicon-symbol
+		{
+			color: var(--muted);
+		}
+
+		/* SF Symbols drawn by the addon (see shell-ui.ts), as masks in the text's color. */
+		.symbol
+		{
+			display: block;
+			background: currentColor;
+			-webkit-mask: var(--symbol) center / contain no-repeat;
+		}
+
+		.symbol[hidden]
+		{
+			display: none;
 		}
 
 		#url-display
@@ -394,12 +436,17 @@
 			color: var(--muted);
 		}
 
-		::selection
+		:root
 		{
-			background: color-mix(in srgb, var(--accent) 45%, transparent);
+			--selection: color-mix(in srgb, var(--accent) 45%, transparent);
 		}
 
-		/* Reload: no highlight, the icon brightens. */
+		::selection
+		{
+			background: var(--selection);
+		}
+
+		/* Reload: shown while the field is hovered; no highlight, the icon brightens. */
 		#reload
 		{
 			flex: none;
@@ -409,29 +456,23 @@
 			display: grid;
 			place-items: center;
 			color: var(--icon);
-			opacity: 0.6;
+			opacity: 0;
 			transition: opacity 0.12s;
 		}
 
-		#reload:hover
+		#field:hover #reload
+		{
+			opacity: 0.6;
+		}
+
+		#field:hover #reload:hover
 		{
 			opacity: 1;
 		}
 
-		#reload:active
+		#field:hover #reload:active
 		{
 			opacity: 0.8;
-		}
-
-		#reload svg
-		{
-			width: 14px;
-			height: 14px;
-			fill: none;
-			stroke: currentColor;
-			stroke-width: 1.6;
-			stroke-linecap: round;
-			stroke-linejoin: round;
 		}
 
 		#field.focused #reload
@@ -685,10 +726,10 @@
 		<div id="center">
 			<form id="nav">
 				<div id="field" class="capsule">
-					<img id="favicon" alt="" hidden>
-					<input id="url" spellcheck="false" autocomplete="off" placeholder="Enter a URL">
+					<span id="favicon" hidden><img id="favicon-image" alt="" hidden><span id="favicon-symbol" class="symbol" hidden></span></span>
+					<input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter URL">
 					<div id="url-display" aria-hidden="true"><span id="url-pre"></span><span id="url-host"></span><span id="url-post"></span></div>
-					<button id="reload" type="button" title="Reload (⌘R)"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M12.2 1.6v2.8H9.4"/></svg></button>
+					<button id="reload" type="button" title="Reload (⌘R)"><span class="symbol" data-symbol="reload"></span></button>
 					<div id="progress" hidden></div>
 				</div>
 			</form>

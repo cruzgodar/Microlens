@@ -1,6 +1,7 @@
 // The browser window's toolbar, and input over the page area. The page itself is a native layer over #page (see
 // native/src/page_view.mm), so mouse and keyboard events land here and are forwarded to the hidden page.
 import type { GlassRect, ShellBridge, ShellInputEvent, ShellState } from "./shell-protocol";
+import { fieldTarget, FieldTarget, originOf } from "./url";
 
 const shell = (window as unknown as { tidepoolShell: ShellBridge }).tidepoolShell;
 
@@ -21,7 +22,9 @@ const statusLabel = $<HTMLSpanElement>("status-label");
 const page = $<HTMLDivElement>("page");
 const placeholder = $<HTMLDivElement>("placeholder");
 const exitVr = $<HTMLButtonElement>("exit-vr");
-const favicon = $<HTMLImageElement>("favicon");
+const favicon = $<HTMLSpanElement>("favicon");
+const faviconImage = $<HTMLImageElement>("favicon-image");
+const faviconSymbol = $<HTMLSpanElement>("favicon-symbol");
 const swipeArrow = $<HTMLDivElement>("swipe");
 
 // Mouse input goes to the page only while it's laid out for the window (not while waiting or in VR, when the window
@@ -31,9 +34,11 @@ let pageExists = false;
 let currentUrl = "";
 let recentUrls: string[] = [];
 let link: ShellState["link"] = "starting";
-// The page's icon, unless it failed to load.
+// The page's icon, and icons that failed to load.
 let faviconUrl = "";
-let faviconFailed = "";
+const failedIcons = new Set<string>();
+// Icons seen for recent sites, by origin.
+let favicons: Record<string, string> = {};
 
 // --- toolbar ---
 
@@ -83,9 +88,9 @@ function go(url: string): void
 	page.focus();
 }
 
-// Suggestions: recent URLs matching what's typed, best first. The first is selected, so Enter goes to it, and if it
-// starts with what's typed the rest shows after the caret, selected; after a deletion none is, so Enter goes to what's
-// typed (as in Safari). Arrow keys move the selection.
+// Suggestions: recent URLs matching what's typed, best first. The first is selected if it starts with what's typed, so
+// Enter goes to it and the rest shows after the caret, selected; otherwise, and after a deletion, none is, so Enter goes
+// to what's typed (a URL or a search, as in Safari). Arrow keys move the selection.
 let suggestions: string[] = [];
 let selected = -1;
 // What was typed; the field can show more after it.
@@ -152,7 +157,8 @@ function updateSuggestions(selectFirst: boolean): void
 		.sort((a, b) => a.rank - b.rank || a.order - b.order)
 		.slice(0, 8)
 		.map((match) => match.url);
-	selected = selectFirst && suggestions.length > 0 ? 0 : -1;
+	// The first is selected only if it starts with what's typed, so it can complete it; else Enter goes to what's typed.
+	selected = selectFirst && suggestions.length > 0 && completion(suggestions[0], typed) ? 0 : -1;
 	renderSuggestions();
 }
 
@@ -193,6 +199,7 @@ function renderSuggestions(): void
 		return row;
 	}));
 	suggestionList.hidden = suggestions.length === 0;
+	updateIcon();
 }
 
 function hideSuggestions(): void
@@ -200,14 +207,86 @@ function hideSuggestions(): void
 	suggestions = [];
 	selected = -1;
 	suggestionList.hidden = true;
+	updateIcon();
+}
+
+// Where Enter goes from the field: the selected suggestion, the page's own URL if that's what's shown (exactly), or
+// what's typed as a URL or a search.
+function enterTarget(): FieldTarget | null
+{
+	const text = urlInput.value.trim();
+	if (selected >= 0)
+	{
+		return { url: suggestions[selected], search: false };
+	}
+
+	return text && text === editUrl(currentUrl) ? { url: currentUrl, search: false } : fieldTarget(text);
+}
+
+// The field's icon: unfocused, the page's; focused, a magnifying glass when Enter would search (or there's nothing to
+// go to), else the icon seen for the site Enter goes to. A globe stands in for a site with none.
+function updateIcon(): void
+{
+	let icon = "";
+	let symbol = "";
+	if (field.classList.contains("focused"))
+	{
+		const target = enterTarget();
+		if (!target || target.search)
+		{
+			symbol = "search";
+		}
+
+		else
+		{
+			icon = target.url === currentUrl ? pageIcon() : favicons[originOf(target.url)] ?? "";
+		}
+	}
+
+	else
+	{
+		icon = pageIcon();
+	}
+
+	symbol ||= icon && !failedIcons.has(icon) ? "" : "globe";
+	applySymbol(faviconSymbol, symbol);
+	faviconSymbol.hidden = !symbol;
+	faviconImage.hidden = Boolean(symbol);
+	if (icon && faviconImage.getAttribute("src") !== icon)
+	{
+		faviconImage.src = icon;
+	}
+}
+
+// SF Symbols, drawn by the addon: each .symbol element shows the one its data-symbol names, at its own size.
+const symbols = shell.symbols();
+
+function applySymbol(element: HTMLElement, name: string): void
+{
+	const symbol = symbols[name];
+	element.dataset.symbol = name;
+	if (symbol?.dataUrl)
+	{
+		element.style.setProperty("--symbol", `url("${symbol.dataUrl}")`);
+		element.style.width = `${symbol.width}px`;
+		element.style.height = `${symbol.height}px`;
+	}
+}
+
+for (const element of document.querySelectorAll<HTMLElement>(".symbol[data-symbol]"))
+{
+	applySymbol(element, element.dataset.symbol ?? "");
+}
+
+function pageIcon(): string
+{
+	return faviconUrl;
 }
 
 nav.addEventListener("submit", (event) =>
 {
 	event.preventDefault();
-	// The URL as shown when focused goes to exactly that URL.
-	const text = urlInput.value.trim();
-	const url = selected >= 0 ? suggestions[selected] : text === editUrl(currentUrl) ? currentUrl : text;
+	const url = enterTarget()?.url;
 	if (url)
 	{
 		go(url);
@@ -256,9 +335,10 @@ function urlParts(url: string): { pre: string; host: string; post: string } | nu
 	return at < 0 ? null : { pre: full.slice(0, at), host: short, post: full.slice(at + short.length) };
 }
 
+// The field shows an icon (the site's, a globe or a magnifying glass) while focused, or with a page.
 function hasFavicon(): boolean
 {
-	return Boolean(faviconUrl) && faviconFailed !== faviconUrl;
+	return field.classList.contains("focused") || Boolean(currentUrl);
 }
 
 // The left of the field's text box, and its width, relative to the field.
@@ -311,6 +391,7 @@ function slideTo(change: () => void, full: boolean): void
 	slideTimer = window.setTimeout(() =>
 	{
 		field.classList.remove("sliding", "moving");
+		urlDisplay.classList.remove("selected");
 		placeUrl();
 	}, 320);
 }
@@ -320,6 +401,7 @@ function placeUrl(): void
 {
 	favicon.hidden = !hasFavicon();
 	field.classList.toggle("has-favicon", hasFavicon());
+	updateIcon();
 	if (field.classList.contains("sliding"))
 	{
 		return;
@@ -335,10 +417,11 @@ function placeUrl(): void
 	favicon.hidden ||= !parts;
 }
 
-favicon.addEventListener("error", () =>
+// An icon that doesn't load gives way to the globe.
+faviconImage.addEventListener("error", () =>
 {
-	faviconFailed = faviconUrl;
-	placeUrl();
+	failedIcons.add(faviconImage.getAttribute("src") ?? "");
+	updateIcon();
 });
 
 new ResizeObserver(() => placeUrl()).observe(field);
@@ -350,9 +433,14 @@ function finishSlide(): void
 	{
 		window.clearTimeout(slideTimer);
 		field.classList.remove("sliding", "moving");
+		urlDisplay.classList.remove("selected");
 		placeUrl();
 	}
 }
+
+// Hovering the field lightens its glass, as hovering a glass button does.
+field.addEventListener("mouseenter", () => syncGlass());
+field.addEventListener("mouseleave", () => syncGlass());
 
 urlInput.addEventListener("focus", () =>
 {
@@ -371,6 +459,8 @@ urlInput.addEventListener("focus", () =>
 		urlInput.value = typed;
 		urlInput.select();
 		urlInput.scrollLeft = 0;
+		// The selection, on the sliding text until the field's own shows.
+		urlDisplay.classList.add("selected");
 	};
 
 	if (slides)
@@ -403,6 +493,7 @@ urlInput.addEventListener("blur", () =>
 		field.classList.remove("focused");
 		showUrl();
 	};
+	urlDisplay.classList.remove("selected");
 
 	if (slides)
 	{
@@ -595,14 +686,10 @@ shell.onState((state: ShellState) =>
 		showUrl();
 	}
 
+	favicons = state.favicons;
 	if (state.favicon !== faviconUrl)
 	{
 		faviconUrl = state.favicon;
-		if (faviconUrl)
-		{
-			favicon.src = faviconUrl;
-		}
-
 		placeUrl();
 	}
 
@@ -673,6 +760,10 @@ async function sendGlass(): Promise<void>
 		}
 
 		const rect: GlassRect = { x: r.left, y: r.top, width: r.width, height: r.height, radius: r.height / 2, tint: capsule === exitVr ? "red" : "", interactive: capsule.classList.contains("interactive") };
+		if (capsule === field)
+		{
+			rect.highlight = field.matches(":hover");
+		}
 		if (rect.interactive && glassOn)
 		{
 			rect.glow = capsule instanceof HTMLButtonElement;

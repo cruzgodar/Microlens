@@ -4,6 +4,10 @@ import { contextBridge, ipcRenderer, webFrame } from "electron";
 import pageScript from "../dist/xr-page.txt";
 import { bridgeKey, Channels, HapticMessage, MainWorldBridge, PinnedMessage, PortMessage, PROTOCOL_VERSION, ResizeMessage, SessionInfoReply, XrStateMessage } from "./protocol";
 
+// The document's scroll bars are Tidepool's own (drawn natively over the page, so they stay put while it
+// rubber-bands); user CSS beats the page's, and isn't in its DOM.
+webFrame.insertCSS("html { scrollbar-width: none !important; }", { cssOrigin: "user" });
+
 const reply: SessionInfoReply = ipcRenderer.sendSync(Channels.sessionInfo);
 
 if (reply.version !== PROTOCOL_VERSION || !reply.session)
@@ -149,8 +153,7 @@ function reportPinned(): void
 
 	const doc = document.scrollingElement ?? document.documentElement;
 	const scroll = { x: doc.scrollLeft, y: doc.scrollTop, width: doc.scrollWidth, height: doc.scrollHeight, viewWidth: doc.clientWidth, viewHeight: doc.clientHeight };
-	const overlayScrollbars = window.innerWidth === document.documentElement.clientWidth && window.innerHeight === document.documentElement.clientHeight;
-	const message: PinnedMessage = { version: PROTOCOL_VERSION, ...pinned, scrollsX, background: backgroundOf(), wheelHandled, scroll, overlayScrollbars };
+	const message: PinnedMessage = { version: PROTOCOL_VERSION, ...pinned, scrollsX, background: backgroundOf(), wheelHandled, scroll };
 	ipcRenderer.send(Channels.pinned, message);
 }
 

@@ -10,7 +10,9 @@ import { BrowseSize, ContentWindow, createContentWindow, SessionInfo, SurfaceInf
 import { ensureServer, prepareHeadset, usbHeadset as usbHeadset_ } from "./headset";
 import { closeStatus, headsetConnected } from "./wivrn-status";
 import { log, logFilePath } from "./log";
+import { createScroller } from "./scroller";
 import { createShellWindow, Shell, toolbarColor } from "./shell";
+import { originOf } from "./url";
 import type { DialogMessage, DialogReply } from "./protocol";
 import type { GlassEvent, GlassRect, HeadsetLink, PageArea, ShellState, SwipeEvent } from "./shell-protocol";
 import { installTestHook, TestEvent } from "./test-hook";
@@ -120,7 +122,8 @@ interface Addon
 	setRubberbandEnabled(enabled: boolean): void;
 	setOverscrollColor(red: number, green: number, blue: number): void;
 	setScrollMetrics(x: number, y: number, contentWidth: number, contentHeight: number, viewWidth: number, viewHeight: number, dark: boolean): void;
-	rubberbandEvents(onStretched: (stretched: boolean) => void): void;
+	setScrollerHover(axis: number): void;
+	symbolImage(name: string, pointSize: number, weight: number): { dataUrl: string; width: number; height: number };
 	setSwipeEdges(back: boolean, forward: boolean): void;
 	testSendEvent(event: TestEvent): string;
 }
@@ -160,6 +163,8 @@ interface SavedState
 {
 	lastUrl?: string;
 	recentUrls?: string[];
+	// Page icons seen, by origin.
+	favicons?: Record<string, string>;
 	// The headset's per-eye size, for opening the page before it connects.
 	eyeSize?: { width: number; height: number };
 }
@@ -180,6 +185,33 @@ function loadState(): SavedState
 }
 
 const saved = loadState();
+
+// The page's icon, remembered for its site (for the URL field's icon as you type), and the ones for the recent sites.
+function rememberFavicon(url: string, icon: string): void
+{
+	const origin = originOf(url);
+	if (origin && icon && saved.favicons?.[origin] !== icon)
+	{
+		saved.favicons = { ...saved.favicons, [origin]: icon };
+		saveState();
+	}
+}
+
+function recentFavicons(): Record<string, string>
+{
+	const out: Record<string, string> = {};
+	for (const url of saved.recentUrls ?? [])
+	{
+		const origin = originOf(url);
+		const icon = saved.favicons?.[origin];
+		if (icon)
+		{
+			out[origin] = icon;
+		}
+	}
+
+	return out;
+}
 
 function rememberUrl(url: string): void
 {
@@ -762,6 +794,7 @@ function shellState(): ShellState
 		glass,
 		recentUrls: saved.recentUrls ?? [],
 		favicon: contentWindow?.favicon() ?? "",
+		favicons: recentFavicons(),
 		theme: pageTheme(),
 	};
 }
@@ -797,8 +830,22 @@ function updateBackdrop(): void
 	}
 }
 
+// The page's scroll bars, drawn by the addon: their hover, dragging and paging (see scroller.ts).
+const scrollerInput = createScroller({
+	area: () => pageArea,
+	metrics: () => (pageInXr ? undefined : contentWindow?.pinned().scroll),
+	setHover: (axis) => addon.setScrollerHover(axis),
+	scrollTo: (x, y, smooth) => contentWindow?.scrollTo(x, y, smooth),
+});
+
 function sendState(): void
 {
+	const icon = contentWindow?.favicon();
+	if (icon && contentWindow)
+	{
+		rememberFavicon(contentWindow.url(), icon);
+	}
+
 	updateBackdrop();
 	shell?.sendState(shellState());
 	updateSwipeEdges();
@@ -808,7 +855,6 @@ function sendState(): void
 // Where two-finger swipes may go back or forward, and where scrolling further rubber-bands: sideways only where the page
 // scrolls sideways and a swipe wouldn't go back or forward instead.
 let lastOverscrollColor = "";
-
 let lastWheelHandled = false;
 
 function updateSwipeEdges(): void
@@ -875,6 +921,16 @@ function openShell(): void
 			log("browser window ready");
 			sendState();
 		},
+		symbols()
+		{
+			// SF Symbols as Safari's toolbar shows them (NSFontWeight: 0 regular).
+			const list: Record<string, [string, number, number]> = {
+				reload: ["arrow.clockwise", 13, 0],
+				search: ["magnifyingglass", 12, 0],
+				globe: ["globe", 13, 0],
+			};
+			return Object.fromEntries(Object.entries(list).map(([key, [name, size, weight]]) => [key, addon.symbolImage(name, size, weight)]));
+		},
 		navigate,
 		reload()
 		{
@@ -920,7 +976,10 @@ function openShell(): void
 		},
 		input(event)
 		{
-			contentWindow?.sendInput(event);
+			if (!scrollerInput(event))
+			{
+				contentWindow?.sendInput(event);
+			}
 		},
 		closed()
 		{
@@ -952,13 +1011,6 @@ function openShell(): void
 		}, 2000);
 	}
 
-	// The page's own scroll bars would move with its picture while it's stretched, so they're hidden meanwhile and the
-	// addon draws its own, which shrink instead (overlay scroll bars only: hiding the others would change the layout).
-	addon.rubberbandEvents((stretched) =>
-	{
-		const page = pageInXr ? undefined : contentWindow;
-		page?.hideScrollbars(stretched && page.pinned().overlayScrollbars);
-	});
 	addon.glassEvents((event) => shell?.sendGlassEvent(event));
 	addon.swipeStart((event) =>
 	{

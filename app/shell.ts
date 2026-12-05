@@ -3,7 +3,7 @@
 import { BrowserWindow, ipcMain, nativeTheme } from "electron";
 import path from "node:path";
 import { log } from "./log";
-import { GlassEvent, GlassRect, PageArea, ShellChannels, ShellInputEvent, ShellState, SwipeEvent } from "./shell-protocol";
+import { GlassEvent, GlassRect, PageArea, ShellChannels, ShellInputEvent, ShellState, SwipeEvent, SymbolImage } from "./shell-protocol";
 
 export interface ShellHandlers
 {
@@ -18,6 +18,7 @@ export interface ShellHandlers
 	glass(rects: GlassRect[]): void;
 	pageArea(area: PageArea): void;
 	input(event: ShellInputEvent): void;
+	symbols(): Record<string, SymbolImage>;
 	closed(): void;
 }
 
@@ -84,6 +85,10 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 		pageFocused = Boolean(focused);
 	});
 	ipcMain.on(ShellChannels.input, (_e, event: ShellInputEvent) => handlers.input(event));
+	ipcMain.on(ShellChannels.symbols, (event) =>
+	{
+		event.returnValue = handlers.symbols();
+	});
 
 	if (process.env.TIDEPOOL_INACTIVE)
 	{

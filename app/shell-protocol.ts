@@ -14,6 +14,7 @@ export const ShellChannels = {
 	pageArea: "shell:page-area",      // PageArea
 	pageFocus: "shell:page-focus",    // boolean: the page area (not the URL bar) has keyboard focus
 	input: "shell:input",             // ShellInputEvent
+	symbols: "shell:symbols",         // sync: Record<string, SymbolImage>
 	// main -> shell
 	state: "shell:state",             // ShellState
 	cursor: "shell:cursor",           // CSS cursor name
@@ -39,6 +40,8 @@ export interface ShellState
 	recentUrls: string[];
 	// The page's icon URL, or "".
 	favicon: string;
+	// Icons seen for the recent sites, by origin (for the URL field's icon as you type).
+	favicons: Record<string, string>;
 	// The toolbar's color when the page sets one (its theme-color), and whether it's dark; null for the system's.
 	theme: { color: string; dark: boolean } | null;
 }
@@ -65,6 +68,8 @@ export interface GlassRect
 	glow?: boolean;
 	image?: string;
 	tips?: { x: number; y: number; width: number; height: number; text: string }[];
+	// Plain glass lightened while the mouse is over it (the URL field); left out for glass that isn't.
+	highlight?: boolean;
 }
 
 // A mouse event on a glass button: its index in the last glass() list, and where, in window points.
@@ -128,4 +133,14 @@ export interface ShellBridge
 	onFocusUrl(handler: () => void): void;
 	onSwipe(handler: (event: SwipeEvent) => void): void;
 	onGlassEvent(handler: (event: GlassEvent) => void): void;
+	// The toolbar's SF Symbols, drawn by the addon (fixed for the run).
+	symbols(): Record<string, SymbolImage>;
+}
+
+// An SF Symbol as a black-on-clear PNG data URL (a mask), and its size in points.
+export interface SymbolImage
+{
+	dataUrl: string;
+	width: number;
+	height: number;
 }

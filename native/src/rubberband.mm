@@ -63,6 +63,13 @@ namespace
 	double g_velocityX = 0;
 	double g_velocityY = 0;
 	bool g_ignoreMomentum = false;
+	// The fingers' speed during the gesture (points per second, smoothed), and the lift that started the spring: a
+	// flick that's lifted while stretched has momentum coming, which takes the spring over with that speed.
+	double g_lastGestureTime = 0;
+	double g_gestureVelocityX = 0;
+	double g_gestureVelocityY = 0;
+	double g_liftTime = 0;
+	bool g_springFromLift = false;
 
 	// The spring back.
 	CADisplayLink* g_link = nil;
@@ -74,21 +81,9 @@ namespace
 	double g_springVelocityY = 0;
 	double g_springRate = 1;
 
-	std::function<void(bool)> g_stretchHandler;
-	bool g_stretched = false;
-
 	void apply()
 	{
 		pageview::setOverscroll(g_stretchX, g_stretchY);
-		bool stretched = g_stretchX != 0 || g_stretchY != 0;
-		if (stretched != g_stretched)
-		{
-			g_stretched = stretched;
-			if (g_stretchHandler)
-			{
-				g_stretchHandler(stretched);
-			}
-		}
 	}
 
 	void stopSpring()
@@ -178,11 +173,6 @@ namespace
 
 namespace rubberband
 {
-	void setStretchHandler(std::function<void(bool)> handler)
-	{
-		g_stretchHandler = std::move(handler);
-	}
-
 	void setEdges(bool left, bool right, bool top, bool bottom)
 	{
 		g_left = left;
@@ -224,6 +214,10 @@ namespace rubberband
 			g_overPage = NSPointInRect([view convertPoint:event.locationInWindow fromView:nil], view.bounds);
 			g_ignoreMomentum = false;
 			g_lastMomentumTime = 0;
+			g_lastGestureTime = 0;
+			g_gestureVelocityX = 0;
+			g_gestureVelocityY = 0;
+			g_springFromLift = false;
 			// Fingers down while it springs back catch it where it is.
 			if (g_link)
 			{
@@ -236,6 +230,34 @@ namespace rubberband
 		if (!g_overPage)
 		{
 			return false;
+		}
+
+		if (phase == NSEventPhaseChanged)
+		{
+			if (g_lastGestureTime > 0 && event.timestamp > g_lastGestureTime)
+			{
+				double elapsed = event.timestamp - g_lastGestureTime;
+				g_gestureVelocityX = 0.5 * g_gestureVelocityX + 0.5 * event.scrollingDeltaX / elapsed;
+				g_gestureVelocityY = 0.5 * g_gestureVelocityY + 0.5 * event.scrollingDeltaY / elapsed;
+			}
+
+			g_lastGestureTime = event.timestamp;
+		}
+
+		// A flick lifted while stretched: its momentum, starting further into the stretch, bounces the page on from
+		// where the spring has it, at the fingers' speed (as WebKit hands the spring the momentum's velocity).
+		if (momentum == NSEventPhaseBegan && g_springFromLift && g_link && event.timestamp - g_liftTime < 0.1)
+		{
+			g_springFromLift = false;
+			bool vertical = g_stretchY != 0;
+			double velocity = vertical ? g_gestureVelocityY : g_gestureVelocityX;
+			double stretch = vertical ? g_stretchY : g_stretchX;
+			if (velocity * stretch > 0)
+			{
+				startSpring(vertical ? 0 : velocity, vertical ? velocity : 0);
+			}
+
+			return true;
 		}
 
 		if (momentum != NSEventPhaseNone)
@@ -316,6 +338,8 @@ namespace rubberband
 		else if (lifted && (g_stretchX != 0 || g_stretchY != 0))
 		{
 			startSpring(0, 0);
+			g_springFromLift = true;
+			g_liftTime = event.timestamp;
 		}
 
 		return true;
