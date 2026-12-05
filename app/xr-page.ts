@@ -402,15 +402,19 @@ window.prompt = (text?: unknown, defaultValue?: unknown) =>
 	return typeof reply === "string" ? reply : null;
 };
 
-// Wheel listeners that may cancel the scroll, so main lets the page handle scrolls over them (a canvas that zooms,
-// say) instead of swiping or rubber-banding. As in Chromium, listeners on the window, document and body are passive
-// unless they say otherwise; elsewhere they aren't unless they say so.
+// Wheel listeners. Those that may cancel the scroll are tracked, so main lets the page handle scrolls over them (a
+// canvas that zooms, say) instead of swiping or rubber-banding. As in Chromium, listeners on the window, document and
+// body are passive unless they say otherwise; elsewhere they aren't unless they say so. Listeners below the body only
+// run for scrolls latched to them (see below), so they're wrapped.
 const wheelTypes = new Set(["wheel", "mousewheel", "DOMMouseScroll"]);
 const wheelListeners = new WeakMap<EventTarget, Set<string>>();
+const wrappedListeners = new WeakMap<EventTarget, Map<string, EventListener>>();
 const listenerIds = new WeakMap<object, number>();
 let nextListenerId = 1;
+// Whether the current scroll is latched to a listener below the body (set before any of them runs).
+let latchedToHandler = false;
 
-function listenerKey(listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): string
+function listenerKey(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions): string
 {
 	if (!listenerIds.has(listener))
 	{
@@ -418,38 +422,87 @@ function listenerKey(listener: EventListenerOrEventListenerObject, options?: boo
 	}
 
 	const capture = typeof options === "boolean" ? options : Boolean(options?.capture);
-	return `${listenerIds.get(listener)}:${capture}`;
+	return `${type}:${listenerIds.get(listener)}:${capture}`;
+}
+
+function isDocumentLevel(target: EventTarget): boolean
+{
+	return target === window || target === document || target === document.documentElement || target === document.body;
 }
 
 const addEventListener = EventTarget.prototype.addEventListener;
 const removeEventListener = EventTarget.prototype.removeEventListener;
 EventTarget.prototype.addEventListener = function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions)
 {
-	if (listener && wheelTypes.has(type))
+	if (!listener || !wheelTypes.has(type))
 	{
-		const passive = typeof options === "object" ? options.passive : undefined;
-		const documentLevel = this === window || this === document || this === document.documentElement || this === document.body;
-		if (documentLevel ? passive === false : passive !== true)
-		{
-			let keys = wheelListeners.get(this);
-			if (!keys)
-			{
-				keys = new Set();
-				wheelListeners.set(this, keys);
-			}
-
-			keys.add(listenerKey(listener, options));
-		}
+		return addEventListener.call(this, type, listener, options);
 	}
 
-	return addEventListener.call(this, type, listener, options);
+	const key = listenerKey(type, listener, options);
+	const documentLevel = isDocumentLevel(this);
+	const passive = typeof options === "object" ? options.passive : undefined;
+	if (documentLevel ? passive === false : passive !== true)
+	{
+		let keys = wheelListeners.get(this);
+		if (!keys)
+		{
+			keys = new Set();
+			wheelListeners.set(this, keys);
+		}
+
+		keys.add(key);
+	}
+
+	if (documentLevel)
+	{
+		return addEventListener.call(this, type, listener, options);
+	}
+
+	let wrappers = wrappedListeners.get(this);
+	if (!wrappers)
+	{
+		wrappers = new Map();
+		wrappedListeners.set(this, wrappers);
+	}
+
+	if (wrappers.has(key))
+	{
+		return undefined;
+	}
+
+	const target = this;
+	const wrapper = function (this: unknown, event: Event)
+	{
+		if (!latchedToHandler)
+		{
+			return;
+		}
+
+		if (typeof options === "object" && options.once)
+		{
+			wrappers.delete(key);
+			wheelListeners.get(target)?.delete(key);
+		}
+
+		return typeof listener === "function" ? listener.call(this, event) : listener.handleEvent(event);
+	};
+	wrappers.set(key, wrapper);
+	return addEventListener.call(this, type, wrapper, options);
 };
 
 EventTarget.prototype.removeEventListener = function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions)
 {
 	if (listener && wheelTypes.has(type))
 	{
-		wheelListeners.get(this)?.delete(listenerKey(listener, options));
+		const key = listenerKey(type, listener, options);
+		wheelListeners.get(this)?.delete(key);
+		const wrapper = wrappedListeners.get(this)?.get(key);
+		if (wrapper)
+		{
+			wrappedListeners.get(this)?.delete(key);
+			return removeEventListener.call(this, type, wrapper, options);
+		}
 	}
 
 	return removeEventListener.call(this, type, listener, options);
@@ -460,24 +513,98 @@ function handlesWheel(target: EventTarget): boolean
 	return (wheelListeners.get(target)?.size ?? 0) > 0 || (target instanceof HTMLElement && target !== document.body && typeof target.onwheel === "function");
 }
 
-let wheelHandled = false;
-addEventListener.call(window, "mousemove", (event: Event) =>
+// Latching. The window, document, root and body's listeners see every scroll (a page that scrolls itself). Anything
+// else's only see a scroll that started over it while the page was still, as wheel events latch to their target in
+// Safari: a scroll already going on (the page moving, or a sequence of wheel events) carries on as a scroll, and those
+// listeners don't hear of it. Forwarded wheel events carry no gesture phases, so a sequence is wheel events
+// less than 150 ms apart, and the page is moving if anything scrolled in the last 150 ms.
+const sequenceGap = 150;
+let lastWheel = -Infinity;
+let lastScroll = -Infinity;
+// Whether the latched listeners may cancel the scroll.
+let latchedCancelable = false;
+let pointerX = -1;
+let pointerY = -1;
+
+// From a node up: whether elements below the body have any wheel listeners, or ones that may cancel the scroll, and
+// whether the document level has ones that may.
+function wheelHandlers(from: Node | null): { anyElement: boolean; element: boolean; document: boolean }
 {
-	let handled = false;
-	for (const target of event.composedPath())
+	const found = { anyElement: false, element: false, document: handlesWheel(window) };
+	for (let node: Node | null = from; node; node = node.parentNode ?? (node instanceof ShadowRoot ? node.host : null))
 	{
-		if (handlesWheel(target))
+		if (isDocumentLevel(node))
 		{
-			handled = true;
-			break;
+			found.document ||= handlesWheel(node);
+			continue;
 		}
+
+		found.element ||= handlesWheel(node);
+		found.anyElement ||= found.element || (wrappedListeners.get(node)?.size ?? 0) > 0;
 	}
 
+	return found;
+}
+
+function pointed(): Node | null
+{
+	return pointerX < 0 ? null : document.elementFromPoint(pointerX, pointerY);
+}
+
+// What main hears: whether the page itself takes scrolls under the mouse now (so no swipes or rubber-banding there).
+let wheelHandled = false;
+let reportTimer = 0;
+
+function reportWheelHandled(): void
+{
+	const now = performance.now();
+	const handlers = wheelHandlers(pointed());
+	const handled = handlers.document || (now - lastWheel < sequenceGap ? latchedCancelable : handlers.element && now - lastScroll >= sequenceGap);
 	if (handled !== wheelHandled)
 	{
 		wheelHandled = handled;
 		bridge.wheelHandled(handled);
 	}
+
+	// Again once the sequence and the page's movement are over.
+	clearTimeout(reportTimer);
+	const until = Math.max(lastWheel, lastScroll) + sequenceGap - now;
+	if (until > 0)
+	{
+		reportTimer = window.setTimeout(reportWheelHandled, until + 10);
+	}
+}
+
+// First of all wheel listeners (this runs before the page's scripts): it latches each sequence before the page's run.
+addEventListener.call(window, "wheel", (event: Event) =>
+{
+	const wheel = event as WheelEvent;
+	const now = performance.now();
+	pointerX = wheel.clientX;
+	pointerY = wheel.clientY;
+	if (now - lastWheel >= sequenceGap)
+	{
+		const handlers = wheelHandlers(wheel.target as Node);
+		const still = now - lastScroll >= sequenceGap;
+		latchedToHandler = handlers.anyElement && still;
+		latchedCancelable = handlers.element && still;
+	}
+
+	lastWheel = now;
+	reportWheelHandled();
+}, { capture: true, passive: true });
+
+addEventListener.call(window, "scroll", () =>
+{
+	lastScroll = performance.now();
+	reportWheelHandled();
+}, { capture: true, passive: true });
+
+addEventListener.call(window, "mousemove", (event: Event) =>
+{
+	pointerX = (event as MouseEvent).clientX;
+	pointerY = (event as MouseEvent).clientY;
+	reportWheelHandled();
 }, { capture: true, passive: true });
 
 // Log what the page asks for, and notice when a session starts.

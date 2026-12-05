@@ -376,8 +376,9 @@
 			transition: transform 0.3s cubic-bezier(0.25, 0.8, 0.3, 1);
 		}
 
-		#field.moving #url-pre,
-		#field.moving #url-post
+		/* They fade in on focus, and go at once on blur. */
+		#field.moving.focused #url-pre,
+		#field.moving.focused #url-post
 		{
 			transition: opacity 0.3s ease-out;
 		}
@@ -519,6 +520,13 @@
 			white-space: nowrap;
 			cursor: default;
 			-webkit-app-region: no-drag;
+		}
+
+		/* Broken onto two lines when the toolbar is narrow (see shell-ui.ts). */
+		#status-label
+		{
+			white-space: pre-line;
+			line-height: 1.2;
 		}
 
 		#status.capsule

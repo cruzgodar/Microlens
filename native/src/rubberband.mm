@@ -40,6 +40,8 @@ namespace
 
 	// How much further than AppKit's curve the page stretches for the same scroll (AppKit's is 1 point per 20).
 	const double kSoftness = 1.5;
+	// How hard a fling bounces off an edge, against AppKit's (the fling's own speed).
+	const double kBounce = 0.7;
 
 	bool g_enabled = false;
 	bool g_left = false;
@@ -279,10 +281,10 @@ namespace rubberband
 		stretch = force == 0 ? 0 : std::copysign(std::ceil(std::fabs(elasticDeltaForReboundDelta(force)) * kSoftness), force);
 		apply();
 
-		// A fling that reaches the edge bounces: the spring takes over with the fling's speed.
+		// A fling that reaches the edge bounces: the spring takes over with (some of) the fling's speed.
 		if (momentum == NSEventPhaseBegan || momentum == NSEventPhaseChanged)
 		{
-			startSpring(g_velocityX, g_velocityY);
+			startSpring(g_velocityX * kBounce, g_velocityY * kBounce);
 		}
 
 		else if (lifted && (g_stretchX != 0 || g_stretchY != 0))

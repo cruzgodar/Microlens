@@ -166,6 +166,7 @@ namespace
 	TPPageView* g_glassLayer = nil; // holds the toolbar's glass capsules, between the page and the web view
 	TPButtonLayer* g_buttonLayer = nil; // holds the interactive glass (buttons), over the web view
 	TPPageView* g_backdrop = nil;   // the window's solid color, under the page
+	CGColorRef g_overscrollColor = nullptr; // past the page's edges while rubber-banding (white if unset)
 	NSMutableArray<NSView*>* g_glass = nil;   // plain glass, under the web view
 	NSMutableArray<NSView*>* g_buttons = nil; // interactive glass, over it
 	std::string g_placement;
@@ -529,12 +530,12 @@ namespace pageview
 			return;
 		}
 
-		CGColorRef color = CGColorCreateSRGB(red, green, blue, 1);
+		CGColorRelease(g_overscrollColor);
+		g_overscrollColor = CGColorCreateSRGB(red, green, blue, 1);
 		[CATransaction begin];
 		[CATransaction setDisableActions:YES];
-		g_view.layer.backgroundColor = color;
+		g_view.layer.backgroundColor = g_overscrollColor;
 		[CATransaction commit];
-		CGColorRelease(color);
 	}
 
 	void setFrame(double x, double y, double width, double height)
@@ -622,7 +623,7 @@ namespace pageview
 					{
 						// At its pixel size, pinned to the top-left corner.
 						g_content.frame = CGRectMake(0, area.height - size.height, size.width, size.height);
-						g_content.superlayer.backgroundColor = CGColorGetConstantColor(kCGColorWhite);
+						g_content.superlayer.backgroundColor = g_overscrollColor ?: CGColorGetConstantColor(kCGColorWhite);
 					}
 
 					g_content.contents = (__bridge id)target;

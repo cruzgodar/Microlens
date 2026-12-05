@@ -237,7 +237,7 @@ urlInput.addEventListener("mousedown", (event) =>
 });
 
 // Unfocused, the field shows the site with its icon, centered; focusing slides them to the left as the rest of the URL
-// (scheme, path) fades in, and blurring slides them back. That's drawn by #url-display, over the field's own text,
+// (scheme, path) fades in, and blurring hides the rest at once and slides them back. That's drawn by #url-display, over the field's own text,
 // which is hidden meanwhile (and while unfocused). The display stays laid out (invisible while focused) to be measured.
 const urlDisplay = $<HTMLDivElement>("url-display");
 const urlPre = $<HTMLSpanElement>("url-pre");
@@ -528,6 +528,36 @@ const statusTitles: Record<ShellState["link"], string> = {
 	absent: "Plug the headset in over USB, or connect it to WiVRn over Wi-Fi",
 };
 
+// The headset status on one line, or on two (broken at the space nearest the middle) when the toolbar is too narrow
+// for it on one.
+const toolbar = $<HTMLDivElement>("toolbar");
+
+function fitStatus(): void
+{
+	const text = statusLabels[link];
+	statusLabel.textContent = text;
+	if (toolbar.scrollWidth <= toolbar.clientWidth)
+	{
+		return;
+	}
+
+	let at = -1;
+	for (let i = text.indexOf(" "); i >= 0; i = text.indexOf(" ", i + 1))
+	{
+		if (at < 0 || Math.abs(i - text.length / 2) < Math.abs(at - text.length / 2))
+		{
+			at = i;
+		}
+	}
+
+	if (at >= 0)
+	{
+		statusLabel.textContent = `${text.slice(0, at)}\n${text.slice(at + 1)}`;
+	}
+}
+
+window.addEventListener("resize", fitStatus);
+
 shell.onState((state: ShellState) =>
 {
 	currentUrl = state.url;
@@ -554,7 +584,7 @@ shell.onState((state: ShellState) =>
 	progress.hidden = !state.loading;
 
 	link = state.link;
-	statusLabel.textContent = statusLabels[state.link];
+	fitStatus();
 	// A glass button while it can connect the headset (or is connecting it); plain text otherwise.
 	const button = state.link === "present" || state.link === "connecting";
 	status.className = `${state.link}${button ? " capsule" : ""}${state.link === "present" ? " interactive" : ""}`;
@@ -718,15 +748,23 @@ async function drawCapsule(capsule: HTMLElement): Promise<string>
 
 		const range = document.createRange();
 		range.selectNodeContents(node);
-		const r = range.getBoundingClientRect();
 		context.globalAlpha = opacity;
 		context.fillStyle = style.color;
 		context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
 		context.textBaseline = "alphabetic";
-		const metrics = context.measureText(text);
-		const ascent = metrics.fontBoundingBoxAscent;
-		const descent = metrics.fontBoundingBoxDescent;
-		context.fillText(text, r.left - box.left, r.top - box.top + (r.height + ascent - descent) / 2);
+		// Line by line where it's broken (a line per rect), else as one.
+		const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+		const lineRects = [...range.getClientRects()].filter((rect) => rect.width > 0);
+		const pieces = lines.length > 1 && lineRects.length === lines.length
+			? lines.map((line, i) => ({ line, r: lineRects[i] }))
+			: [{ line: text.replace(/\s+/g, " "), r: range.getBoundingClientRect() }];
+		for (const { line, r } of pieces)
+		{
+			const metrics = context.measureText(line);
+			const ascent = metrics.fontBoundingBoxAscent;
+			const descent = metrics.fontBoundingBoxDescent;
+			context.fillText(line, r.left - box.left, r.top - box.top + (r.height + ascent - descent) / 2);
+		}
 	};
 
 	const walk = async (element: Element, opacity: number, isCapsule: boolean) =>

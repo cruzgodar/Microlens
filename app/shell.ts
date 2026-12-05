@@ -45,7 +45,7 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 	const win = new BrowserWindow({
 		width: 1280,
 		height: 840,
-		minWidth: 480,
+		minWidth: 500, // the toolbar at its narrowest, with the headset status on two lines
 		minHeight: 320,
 		title: "Tidepool",
 		useContentSize: true,
