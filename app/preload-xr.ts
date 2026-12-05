@@ -147,7 +147,10 @@ function reportPinned(): void
 		add(root);
 	}
 
-	const message: PinnedMessage = { version: PROTOCOL_VERSION, ...pinned, scrollsX, background: backgroundOf(), wheelHandled };
+	const doc = document.scrollingElement ?? document.documentElement;
+	const scroll = { x: doc.scrollLeft, y: doc.scrollTop, width: doc.scrollWidth, height: doc.scrollHeight, viewWidth: doc.clientWidth, viewHeight: doc.clientHeight };
+	const overlayScrollbars = window.innerWidth === document.documentElement.clientWidth && window.innerHeight === document.documentElement.clientHeight;
+	const message: PinnedMessage = { version: PROTOCOL_VERSION, ...pinned, scrollsX, background: backgroundOf(), wheelHandled, scroll, overlayScrollbars };
 	ipcRenderer.send(Channels.pinned, message);
 }
 

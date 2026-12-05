@@ -73,6 +73,11 @@ namespace pageview
 	// The color past the page's edges while rubber-banding: its background (sRGB, 0 to 1).
 	void setOverscrollColor(double red, double green, double blue);
 
+	// The page's scroll position and size, and its viewport's (points), for the scroll bars drawn while rubber-banding:
+	// the page's own move with its picture, so they're hidden meanwhile and these, which shrink instead, shown. Light
+	// bars on a dark page.
+	void setScrollMetrics(double x, double y, double contentWidth, double contentHeight, double viewWidth, double viewHeight, bool dark);
+
 	// The window's backing scale factor (2 on Retina), or 1 before attach.
 	double scale();
 

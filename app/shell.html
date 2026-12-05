@@ -270,10 +270,20 @@
 			background: var(--field-shade);
 		}
 
-		/* The focus ring fades in. */
+		/* The focus ring fades in. Gray while the window is inactive (the field stays open), as is the selection. */
 		#field.focused
 		{
 			outline-color: color-mix(in srgb, var(--accent) 80%, transparent);
+		}
+
+		#field.focused.inactive
+		{
+			outline-color: color-mix(in srgb, var(--muted) 70%, transparent);
+		}
+
+		#field.inactive #url::selection
+		{
+			background: color-mix(in srgb, var(--muted) 40%, transparent);
 		}
 
 		#url
@@ -321,10 +331,6 @@
 			caret-color: transparent;
 		}
 
-		#field.sliding #url::selection
-		{
-			background: transparent;
-		}
 
 		#favicon
 		{
@@ -519,7 +525,6 @@
 			font-size: 12px;
 			white-space: nowrap;
 			cursor: default;
-			-webkit-app-region: no-drag;
 		}
 
 		/* Broken onto two lines when the toolbar is narrow (see shell-ui.ts). */
@@ -529,8 +534,10 @@
 			line-height: 1.2;
 		}
 
+		/* Plain text drags the window, like the rest of the toolbar; the button doesn't. */
 		#status.capsule
 		{
+			-webkit-app-region: no-drag;
 			padding: 0 16px 0 14px;
 			color: var(--text);
 		}

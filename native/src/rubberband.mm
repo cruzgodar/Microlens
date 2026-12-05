@@ -40,8 +40,9 @@ namespace
 
 	// How much further than AppKit's curve the page stretches for the same scroll (AppKit's is 1 point per 20).
 	const double kSoftness = 1.5;
-	// How hard a fling bounces off an edge, against AppKit's (the fling's own speed).
-	const double kBounce = 0.7;
+	// How fast the page springs back once let go after a stretch, against AppKit's spring (a fling's bounce keeps
+	// AppKit's).
+	const double kReturnRate = 0.7;
 
 	bool g_enabled = false;
 	bool g_left = false;
@@ -71,10 +72,23 @@ namespace
 	double g_springY = 0;
 	double g_springVelocityX = 0;
 	double g_springVelocityY = 0;
+	double g_springRate = 1;
+
+	std::function<void(bool)> g_stretchHandler;
+	bool g_stretched = false;
 
 	void apply()
 	{
 		pageview::setOverscroll(g_stretchX, g_stretchY);
+		bool stretched = g_stretchX != 0 || g_stretchY != 0;
+		if (stretched != g_stretched)
+		{
+			g_stretched = stretched;
+			if (g_stretchHandler)
+			{
+				g_stretchHandler(stretched);
+			}
+		}
 	}
 
 	void stopSpring()
@@ -102,7 +116,7 @@ namespace
 
 - (void)tick:(CADisplayLink*)link
 {
-	double elapsed = CACurrentMediaTime() - g_springStart;
+	double elapsed = (CACurrentMediaTime() - g_springStart) * g_springRate;
 	// Velocities go in negated, as WebKit passes them: AppKit's spring takes a velocity toward the edge as negative.
 	g_stretchX = elasticDeltaForTimeDelta(g_springX, -g_springVelocityX, elapsed);
 	g_stretchY = elasticDeltaForTimeDelta(g_springY, -g_springVelocityY, elapsed);
@@ -150,6 +164,7 @@ namespace
 		g_springY = g_stretchY;
 		g_springVelocityX = velocityX;
 		g_springVelocityY = velocityY;
+		g_springRate = velocityX == 0 && velocityY == 0 ? kReturnRate : 1;
 		g_ignoreMomentum = true;
 		if (!g_ticker)
 		{
@@ -163,6 +178,11 @@ namespace
 
 namespace rubberband
 {
+	void setStretchHandler(std::function<void(bool)> handler)
+	{
+		g_stretchHandler = std::move(handler);
+	}
+
 	void setEdges(bool left, bool right, bool top, bool bottom)
 	{
 		g_left = left;
@@ -192,7 +212,7 @@ namespace rubberband
 		}
 
 		// A spring whose display link stopped (the window hidden meanwhile) is over.
-		if (g_link && CACurrentMediaTime() - g_springStart > 3)
+		if (g_link && CACurrentMediaTime() - g_springStart > 5)
 		{
 			reset();
 		}
@@ -271,20 +291,26 @@ namespace rubberband
 			return false;
 		}
 
-		force += delta;
-		// Scrolling back past where it started: no further than unstretched (the page scrolls with the next event).
-		if (stretch != 0 && force * stretch <= 0)
+		if (stretch != 0 && delta * stretch < 0)
 		{
-			force = 0;
+			// Back toward the page: the stretch gives way one to one, as the page would scroll, and no further than
+			// unstretched (the page scrolls with the next event).
+			stretch = std::fabs(delta) >= std::fabs(stretch) ? 0 : stretch + delta;
+			force = reboundDeltaForElasticDelta(stretch / kSoftness);
 		}
 
-		stretch = force == 0 ? 0 : std::copysign(std::ceil(std::fabs(elasticDeltaForReboundDelta(force)) * kSoftness), force);
+		else
+		{
+			force += delta;
+			stretch = force == 0 ? 0 : std::copysign(std::ceil(std::fabs(elasticDeltaForReboundDelta(force)) * kSoftness), force);
+		}
+
 		apply();
 
-		// A fling that reaches the edge bounces: the spring takes over with (some of) the fling's speed.
+		// A fling that reaches the edge bounces: the spring takes over with the fling's speed.
 		if (momentum == NSEventPhaseBegan || momentum == NSEventPhaseChanged)
 		{
-			startSpring(g_velocityX * kBounce, g_velocityY * kBounce);
+			startSpring(g_velocityX, g_velocityY);
 		}
 
 		else if (lifted && (g_stretchX != 0 || g_stretchY != 0))

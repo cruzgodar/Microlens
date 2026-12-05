@@ -642,6 +642,46 @@ static Napi::Value SetOverscrollColor(const Napi::CallbackInfo& info)
 	return info.Env().Undefined();
 }
 
+// setScrollMetrics(x, y, contentWidth, contentHeight, viewWidth, viewHeight, dark): the page's scroll, for the scroll
+// bars drawn while rubber-banding (see page_view.h).
+static Napi::Value SetScrollMetrics(const Napi::CallbackInfo& info)
+{
+	auto number = [&](size_t i) { return info.Length() > i ? info[i].ToNumber().DoubleValue() : 0.0; };
+	pageview::setScrollMetrics(number(0), number(1), number(2), number(3), number(4), number(5), info.Length() > 6 && info[6].ToBoolean().Value());
+	return info.Env().Undefined();
+}
+
+// rubberbandEvents(onStretched): called with true as the page starts to stretch past an edge, false once it's back.
+static Napi::Value RubberbandEvents(const Napi::CallbackInfo& info)
+{
+	Napi::Env env = info.Env();
+	if (info.Length() < 1 || !info[0].IsFunction())
+	{
+		Napi::TypeError::New(env, "rubberbandEvents(onStretched) needs a callback").ThrowAsJavaScriptException();
+		return env.Undefined();
+	}
+
+	auto tsfn = std::make_shared<Napi::ThreadSafeFunction>(
+		Napi::ThreadSafeFunction::New(env, info[0].As<Napi::Function>(), "tidepool-rubberband", 0, 1));
+	tsfn->Unref(env);
+	rubberband::setStretchHandler([tsfn](bool stretched)
+	{
+		auto* value = new bool(stretched);
+		napi_status status = tsfn->NonBlockingCall(value, [](Napi::Env env, Napi::Function callback, bool* value)
+		{
+			bool stretched = *value;
+			delete value;
+			callback.Call({ Napi::Boolean::New(env, stretched) });
+		});
+
+		if (status != napi_ok)
+		{
+			delete value;
+		}
+	});
+	return env.Undefined();
+}
+
 static Napi::Value PageViewScale(const Napi::CallbackInfo& info)
 {
 	return Napi::Number::New(info.Env(), pageview::scale());
@@ -675,6 +715,8 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("setScrollEdges", Napi::Function::New(env, SetScrollEdges));
 	exports.Set("setRubberbandEnabled", Napi::Function::New(env, SetRubberbandEnabled));
 	exports.Set("setOverscrollColor", Napi::Function::New(env, SetOverscrollColor));
+	exports.Set("setScrollMetrics", Napi::Function::New(env, SetScrollMetrics));
+	exports.Set("rubberbandEvents", Napi::Function::New(env, RubberbandEvents));
 	exports.Set("setSwipeEdges", Napi::Function::New(env, SetSwipeEdges));
 	exports.Set("testSendEvent", Napi::Function::New(env, TestSendEvent));
 	exports.Set("applyHaptic", Napi::Function::New(env, ApplyHaptic));

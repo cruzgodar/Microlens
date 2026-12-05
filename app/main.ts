@@ -119,6 +119,8 @@ interface Addon
 	setScrollEdges(left: boolean, right: boolean, top: boolean, bottom: boolean): void;
 	setRubberbandEnabled(enabled: boolean): void;
 	setOverscrollColor(red: number, green: number, blue: number): void;
+	setScrollMetrics(x: number, y: number, contentWidth: number, contentHeight: number, viewWidth: number, viewHeight: number, dark: boolean): void;
+	rubberbandEvents(onStretched: (stretched: boolean) => void): void;
 	setSwipeEdges(back: boolean, forward: boolean): void;
 	testSendEvent(event: TestEvent): string;
 }
@@ -840,6 +842,11 @@ function updateSwipeEdges(): void
 		const [r, g, b] = (background.match(/[\d.]+/g) ?? ["255", "255", "255"]).map(Number);
 		addon.setOverscrollColor(r, g, b);
 	}
+
+	// For the scroll bars shown while rubber-banding: light on a dark page, as Chromium's own.
+	const [r, g, b] = (pinned.background.match(/[\d.]+/g) ?? ["255", "255", "255"]).map(Number);
+	const { x, y, width, height, viewWidth, viewHeight } = pinned.scroll;
+	addon.setScrollMetrics(x, y, width, height, viewWidth, viewHeight, (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.5);
 }
 
 function navigate(input: string): void
@@ -945,6 +952,13 @@ function openShell(): void
 		}, 2000);
 	}
 
+	// The page's own scroll bars would move with its picture while it's stretched, so they're hidden meanwhile and the
+	// addon draws its own, which shrink instead (overlay scroll bars only: hiding the others would change the layout).
+	addon.rubberbandEvents((stretched) =>
+	{
+		const page = pageInXr ? undefined : contentWindow;
+		page?.hideScrollbars(stretched && page.pinned().overlayScrollbars);
+	});
 	addon.glassEvents((event) => shell?.sendGlassEvent(event));
 	addon.swipeStart((event) =>
 	{

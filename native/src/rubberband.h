@@ -4,6 +4,8 @@
 // own elastic functions. Main (Cocoa) thread only.
 #pragma once
 
+#include <functional>
+
 namespace rubberband
 {
 	// Which edges the page (every scroller under the mouse, and the document) is scrolled to: a scroll further that way
@@ -15,4 +17,7 @@ namespace rubberband
 
 	// A scroll event over the window that wasn't a swipe. True if it was taken (stretching, or springing back).
 	bool handle(void* nsEvent);
+
+	// Called with true as the page starts to stretch, and false once it's back in place.
+	void setStretchHandler(std::function<void(bool)> handler);
 }

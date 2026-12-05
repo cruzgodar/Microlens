@@ -191,6 +191,8 @@ export interface ContentWindow
 	canGoForward(): boolean;
 	// Which edges the page, where the mouse is, is scrolled to, whether it scrolls sideways, and its background.
 	pinned(): PageEdges;
+	// Hides the page's own scroll bars (while rubber-banding: they'd move with its picture).
+	hideScrollbars(hidden: boolean): void;
 }
 
 export function createContentWindow(options: ContentOptions): ContentWindow
@@ -279,7 +281,8 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 			message.width > 0 ? "the page's render size" : "browsing");
 	});
 
-	let pinned: PageEdges = { left: true, right: true, top: true, bottom: true, scrollsX: false, background: "rgb(255, 255, 255)", wheelHandled: false };
+	let scrollbarCss: Promise<string> | undefined;
+	let pinned: PageEdges = { left: true, right: true, top: true, bottom: true, scrollsX: false, background: "rgb(255, 255, 255)", wheelHandled: false, scroll: { x: 0, y: 0, width: 0, height: 0, viewWidth: 0, viewHeight: 0 }, overlayScrollbars: true };
 	ipcMain.on(Channels.pinned, (event, message: PinnedMessage) =>
 	{
 		if (event.sender === win.webContents)
@@ -621,6 +624,8 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 	// Zoom is kept per origin; a new origin starts at the default.
 	win.webContents.on("did-navigate", () =>
 	{
+		// Inserted CSS goes with the document.
+		scrollbarCss = undefined;
 		win.webContents.setZoomFactor(browse.scale);
 		onNavigationState();
 	});
@@ -853,5 +858,25 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		canGoBack: () => win.webContents.navigationHistory.canGoBack(),
 		canGoForward: () => win.webContents.navigationHistory.canGoForward(),
 		pinned: () => pinned,
+		hideScrollbars(hidden)
+		{
+			if (hidden === Boolean(scrollbarCss))
+			{
+				return;
+			}
+
+			if (hidden)
+			{
+				// User CSS: beats the page's own !important, and isn't in its DOM.
+				scrollbarCss = win.webContents.insertCSS("html { scrollbar-width: none !important; }", { cssOrigin: "user" });
+			}
+
+			else
+			{
+				const key = scrollbarCss;
+				scrollbarCss = undefined;
+				void key?.then((k) => win.webContents.removeInsertedCSS(k)).catch(() => {});
+			}
+		},
 	};
 }

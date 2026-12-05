@@ -50,6 +50,10 @@ export interface PinnedMessage
 	// Whether something under the mouse has a wheel listener that may cancel the scroll (the page's own handling then
 	// comes before swipes and rubber-banding).
 	wheelHandled: boolean;
+	// The document's scroll position and size, and its viewport's (CSS pixels), for the scroll bars shown while
+	// rubber-banding; and whether its scroll bars overlay the page (take no room).
+	scroll: { x: number; y: number; width: number; height: number; viewWidth: number; viewHeight: number };
+	overlayScrollbars: boolean;
 }
 
 export interface DialogMessage

@@ -167,6 +167,115 @@ namespace
 	TPButtonLayer* g_buttonLayer = nil; // holds the interactive glass (buttons), over the web view
 	TPPageView* g_backdrop = nil;   // the window's solid color, under the page
 	CGColorRef g_overscrollColor = nullptr; // past the page's edges while rubber-banding (white if unset)
+
+	// Scroll bars while rubber-banding, over the page (in a view of their own, so they stay put as the page moves).
+	TPPageView* g_scrollers = nil;
+	CALayer* g_thumbX = nil;
+	CALayer* g_thumbY = nil;
+	struct ScrollMetrics
+	{
+		double x = 0, y = 0, contentWidth = 0, contentHeight = 0, viewWidth = 0, viewHeight = 0;
+		bool dark = false;
+	} g_metrics;
+	double g_overX = 0;
+	double g_overY = 0;
+
+	CALayer* makeThumb()
+	{
+		CALayer* thumb = [CALayer layer];
+		thumb.opacity = 0;
+		thumb.actions = @{ @"bounds": [NSNull null], @"position": [NSNull null], @"backgroundColor": [NSNull null] };
+		return thumb;
+	}
+
+	// Chromium's overlay scroll bar, as measured: a 3.5 pt bar, 1.25 pt from the edge, on a track inset 1 pt at each
+	// end. Stretching past an edge shrinks the bar by as much, pinned to that end. Shown only while stretched along
+	// its axis; they fade out as the stretch ends.
+	void layoutThumbs()
+	{
+		if (!g_scrollers)
+		{
+			return;
+		}
+
+		const double thickness = 3.5;
+		const double margin = 1.25;
+		const double inset = 1;
+		const double minLength = 18;
+		NSSize size = g_scrollers.bounds.size;
+		CGColorRef color = CGColorCreateSRGB(g_metrics.dark ? 1 : 0, g_metrics.dark ? 1 : 0, g_metrics.dark ? 1 : 0, 0.5);
+
+		// One axis: the bar's start and length along its track, given the scroll, sizes and stretch.
+		auto place = [&](double scroll, double content, double view, double track, double over, double& at, double& length)
+		{
+			length = std::max(minLength, track * view / content);
+			double range = content - view;
+			at = inset + std::clamp(range > 0 ? scroll / range : 0, 0.0, 1.0) * (track - length);
+			if (over > 0)
+			{
+				length = std::max(thickness * 2, length - over);
+				at = inset;
+			}
+
+			else if (over < 0)
+			{
+				length = std::max(thickness * 2, length + over);
+				at = inset + track - length;
+			}
+		};
+
+		[CATransaction begin];
+		[CATransaction setDisableActions:YES];
+		double at = 0;
+		double length = 0;
+		bool showY = g_overY != 0 && g_metrics.contentHeight > g_metrics.viewHeight + 1;
+		bool showX = g_overX != 0 && g_metrics.contentWidth > g_metrics.viewWidth + 1;
+		if (showY)
+		{
+			place(g_metrics.y, g_metrics.contentHeight, g_metrics.viewHeight, size.height - 2 * inset, g_overY, at, length);
+			g_thumbY.frame = CGRectMake(size.width - margin - thickness, at, thickness, length);
+		}
+
+		if (showX)
+		{
+			place(g_metrics.x, g_metrics.contentWidth, g_metrics.viewWidth, size.width - 2 * inset, g_overX, at, length);
+			g_thumbX.frame = CGRectMake(at, size.height - margin - thickness, length, thickness);
+		}
+
+		for (CALayer* thumb in @[g_thumbX, g_thumbY])
+		{
+			thumb.backgroundColor = color;
+			thumb.cornerRadius = thickness / 2;
+		}
+
+		if (showY)
+		{
+			g_thumbY.opacity = 1;
+		}
+
+		if (showX)
+		{
+			g_thumbX.opacity = 1;
+		}
+
+		[CATransaction commit];
+		CGColorRelease(color);
+
+		// The rest fade out.
+		[CATransaction begin];
+		[CATransaction setAnimationDuration:0.25];
+		if (!showY)
+		{
+			g_thumbY.opacity = 0;
+		}
+
+		if (!showX)
+		{
+			g_thumbX.opacity = 0;
+		}
+
+		[CATransaction commit];
+	}
 	NSMutableArray<NSView*>* g_glass = nil;   // plain glass, under the web view
 	NSMutableArray<NSView*>* g_buttons = nil; // interactive glass, over it
 	std::string g_placement;
@@ -299,6 +408,13 @@ namespace pageview
 		// clip by default since macOS 14, which also resets the layer's masksToBounds.
 		g_view.clipsToBounds = YES;
 
+		g_scrollers = [[TPPageView alloc] initWithFrame:NSZeroRect];
+		g_scrollers.wantsLayer = YES;
+		g_thumbX = makeThumb();
+		g_thumbY = makeThumb();
+		[g_scrollers.layer addSublayer:g_thumbX];
+		[g_scrollers.layer addSublayer:g_thumbY];
+
 		g_glassLayer = [[TPPageView alloc] initWithFrame:parent.bounds];
 		g_glassLayer.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 		g_glass = [NSMutableArray array];
@@ -334,6 +450,7 @@ namespace pageview
 		if (web)
 		{
 			[parent addSubview:g_view positioned:NSWindowBelow relativeTo:web];
+			[parent addSubview:g_scrollers positioned:NSWindowAbove relativeTo:g_view];
 			[parent addSubview:g_glassLayer positioned:NSWindowBelow relativeTo:web];
 			[parent addSubview:g_backdrop positioned:NSWindowBelow relativeTo:g_view];
 			// Glass buttons take their own events: AppKit's gesture recognizer inside the glass only sees events for
@@ -344,6 +461,7 @@ namespace pageview
 		else
 		{
 			[parent addSubview:g_view positioned:NSWindowAbove relativeTo:nil];
+			[parent addSubview:g_scrollers positioned:NSWindowAbove relativeTo:g_view];
 		}
 
 		g_placement = std::string(web ? "under the web view (" : "over the window, no web view found (") + [[names componentsJoinedByString:@", "] UTF8String] + ")";
@@ -521,6 +639,14 @@ namespace pageview
 		// In the root layer's geometry, which AppKit flips to match the view (y down).
 		g_view.layer.sublayerTransform = x == 0 && y == 0 ? CATransform3DIdentity : CATransform3DMakeTranslation(x, g_view.layer.geometryFlipped ? y : -y, 0);
 		[CATransaction commit];
+		g_overX = x;
+		g_overY = y;
+		layoutThumbs();
+	}
+
+	void setScrollMetrics(double x, double y, double contentWidth, double contentHeight, double viewWidth, double viewHeight, bool dark)
+	{
+		g_metrics = { x, y, contentWidth, contentHeight, viewWidth, viewHeight, dark };
 	}
 
 	void setOverscrollColor(double red, double green, double blue)
@@ -548,6 +674,7 @@ namespace pageview
 		NSView* parent = g_view.superview;
 		double top = parent.isFlipped ? y : parent.bounds.size.height - y - height;
 		g_view.frame = NSMakeRect(x, top, width, height);
+		g_scrollers.frame = g_view.frame;
 	}
 
 	void show(IOSurfaceRef surface, bool leftEye)
@@ -649,6 +776,7 @@ namespace pageview
 		if (g_view)
 		{
 			g_view.hidden = hidden;
+			g_scrollers.hidden = hidden;
 			if (hidden)
 			{
 				g_content.contents = nil;
@@ -670,6 +798,10 @@ namespace pageview
 	void detach()
 	{
 		[g_view removeFromSuperview];
+		[g_scrollers removeFromSuperview];
+		g_scrollers = nil;
+		g_thumbX = nil;
+		g_thumbY = nil;
 		[g_glassLayer removeFromSuperview];
 		[g_buttonLayer removeFromSuperview];
 		g_buttonLayer = nil;

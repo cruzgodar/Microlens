@@ -216,6 +216,7 @@ nav.addEventListener("submit", (event) =>
 
 urlInput.addEventListener("input", (event) =>
 {
+	finishSlide();
 	const deleting = (event as InputEvent).inputType?.startsWith("delete") ?? false;
 	const atEnd = urlInput.selectionStart === urlInput.value.length;
 	typed = urlInput.value;
@@ -342,8 +343,26 @@ favicon.addEventListener("error", () =>
 
 new ResizeObserver(() => placeUrl()).observe(field);
 
+// Ends a slide at once, where it was going (typing during it skips the rest).
+function finishSlide(): void
+{
+	if (field.classList.contains("sliding"))
+	{
+		window.clearTimeout(slideTimer);
+		field.classList.remove("sliding", "moving");
+		placeUrl();
+	}
+}
+
 urlInput.addEventListener("focus", () =>
 {
+	// Back from the window being inactive: still open as it was, its highlight blue again.
+	if (field.classList.contains("focused"))
+	{
+		field.classList.remove("inactive");
+		return;
+	}
+
 	typed = editUrl(currentUrl);
 	const slides = Boolean(currentUrl && urlParts(currentUrl));
 	const focus = () =>
@@ -369,6 +388,14 @@ urlInput.addEventListener("focus", () =>
 urlInput.addEventListener("blur", () =>
 {
 	hideSuggestions();
+	// The window went inactive: the field stays open, its highlight gray.
+	if (!document.hasFocus())
+	{
+		field.classList.add("inactive");
+		return;
+	}
+
+	field.classList.remove("inactive");
 	// Slides back only if the URL is still what's shown.
 	const slides = Boolean(currentUrl && urlInput.value === editUrl(currentUrl) && urlParts(currentUrl));
 	const blur = () =>
@@ -395,6 +422,7 @@ urlInput.addEventListener("blur", () =>
 
 urlInput.addEventListener("keydown", (event) =>
 {
+	finishSlide();
 	if (event.key === "ArrowDown" || event.key === "ArrowUp")
 	{
 		if (suggestions.length > 0)
