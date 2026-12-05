@@ -2,7 +2,7 @@
 <html>
 <head>
 	<meta charset="utf-8">
-	<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: file: data:">
 	<title>Tidepool</title>
 	<style>
 		:root
@@ -250,6 +250,23 @@
 			padding-right: 12px;
 			text-align: left;
 			text-overflow: clip;
+		}
+
+		/* Room for the page's icon before the centered site. */
+		#field.has-favicon:not(.focused) #url
+		{
+			padding-left: 56px;
+		}
+
+		#favicon
+		{
+			position: absolute;
+			top: 7px;
+			width: 16px;
+			height: 16px;
+			border-radius: 3px;
+			object-fit: contain;
+			pointer-events: none;
 		}
 
 		/* While the text slides between centered and left (see shell-ui.ts). */
@@ -538,6 +555,7 @@
 		<div id="center">
 			<form id="nav" class="capsule">
 				<div id="field" class="capsule">
+					<img id="favicon" alt="" hidden>
 					<input id="url" spellcheck="false" autocomplete="off" placeholder="Enter a URL">
 					<button id="reload" type="button" title="Reload (⌘R)"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M12.2 1.6v2.8H9.4"/></svg></button>
 					<div id="progress" hidden></div>

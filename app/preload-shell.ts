@@ -7,6 +7,7 @@ const bridge: ShellBridge = {
 	reload: () => ipcRenderer.send(ShellChannels.reload),
 	back: () => ipcRenderer.send(ShellChannels.back),
 	forward: () => ipcRenderer.send(ShellChannels.forward),
+	historyKey: (back) => ipcRenderer.send(ShellChannels.historyKey, back),
 	exitVr: () => ipcRenderer.send(ShellChannels.exitVr),
 	connectHeadset: () => ipcRenderer.send(ShellChannels.connectHeadset),
 	glass: (rects) => ipcRenderer.send(ShellChannels.glass, rects),

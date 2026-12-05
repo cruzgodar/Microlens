@@ -12,6 +12,7 @@ export interface ShellHandlers
 	reload(): void;
 	back(): void;
 	forward(): void;
+	historyKey(back: boolean): void;
 	exitVr(): void;
 	connectHeadset(): void;
 	glass(rects: GlassRect[]): void;
@@ -31,10 +32,10 @@ export interface Shell
 	sendSwipe(event: SwipeEvent): void;
 }
 
-// Safari's toolbar colors.
-function toolbarColor(): string
+// Safari's toolbar colors, as sRGB.
+export function toolbarColor(): [number, number, number]
 {
-	return nativeTheme.shouldUseDarkColors ? "#181818" : "#f7f7f7";
+	return nativeTheme.shouldUseDarkColors ? [24, 24, 24] : [247, 247, 247];
 }
 
 export function createShellWindow(handlers: ShellHandlers): Shell
@@ -46,11 +47,13 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 		minHeight: 320,
 		title: "Tidepool",
 		useContentSize: true,
-		// A Safari-like toolbar: the traffic lights sit in it, and the window's background shows through the web view
-		// (transparent there) behind the native glass capsules.
+		// A Safari-like toolbar: the traffic lights sit in it, and the native layers (the window's color, the page,
+		// the glass capsules) show through the web view. Electron draws the web view transparent only with vibrancy;
+		// the addon covers the vibrancy with Safari's solid toolbar color (setBackdrop).
 		titleBarStyle: "hidden",
 		trafficLightPosition: { x: 19, y: 19 },
-		backgroundColor: toolbarColor(),
+		vibrancy: "titlebar",
+		visualEffectState: "followWindow",
 		// Automated tests open the window without taking focus.
 		show: !process.env.TIDEPOOL_INACTIVE,
 		webPreferences: {
@@ -69,6 +72,7 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 	ipcMain.on(ShellChannels.reload, () => handlers.reload());
 	ipcMain.on(ShellChannels.back, () => handlers.back());
 	ipcMain.on(ShellChannels.forward, () => handlers.forward());
+	ipcMain.on(ShellChannels.historyKey, (_e, back: boolean) => handlers.historyKey(Boolean(back)));
 	ipcMain.on(ShellChannels.exitVr, () => handlers.exitVr());
 	ipcMain.on(ShellChannels.connectHeadset, () => handlers.connectHeadset());
 	ipcMain.on(ShellChannels.glass, (_e, rects: GlassRect[]) => handlers.glass(rects));
@@ -84,13 +88,7 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 		win.showInactive();
 	}
 
-	const onTheme = () => win.setBackgroundColor(toolbarColor());
-	nativeTheme.on("updated", onTheme);
-	win.on("closed", () =>
-	{
-		nativeTheme.off("updated", onTheme);
-		handlers.closed();
-	});
+	win.on("closed", () => handlers.closed());
 	win.webContents.on("render-process-gone", (_e, details) => log(`shell renderer gone: ${details.reason}`));
 	win.loadFile(path.join(__dirname, "..", "app", "shell.html"));
 

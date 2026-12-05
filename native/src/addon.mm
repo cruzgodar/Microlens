@@ -453,6 +453,17 @@ static Napi::Value CaptureWindow(const Napi::CallbackInfo& info)
 	return Napi::String::New(info.Env(), pageview::capture(path));
 }
 
+// setBackdrop(red, green, blue): the window's color under the page and toolbar, sRGB 0 to 255.
+static Napi::Value SetBackdrop(const Napi::CallbackInfo& info)
+{
+	if (info.Length() >= 3)
+	{
+		pageview::setBackdrop(info[0].ToNumber().DoubleValue() / 255, info[1].ToNumber().DoubleValue() / 255, info[2].ToNumber().DoubleValue() / 255);
+	}
+
+	return info.Env().Undefined();
+}
+
 static Napi::Value ProbeHeadset(const Napi::CallbackInfo& info)
 {
 	xr::probeHeadset();
@@ -574,6 +585,7 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("setGlass", Napi::Function::New(env, SetGlass));
 	exports.Set("captureWindow", Napi::Function::New(env, CaptureWindow));
 	exports.Set("probeHeadset", Napi::Function::New(env, ProbeHeadset));
+	exports.Set("setBackdrop", Napi::Function::New(env, SetBackdrop));
 	exports.Set("swipeStart", Napi::Function::New(env, SwipeStart));
 	exports.Set("setSwipeEdges", Napi::Function::New(env, SetSwipeEdges));
 	exports.Set("testSendEvent", Napi::Function::New(env, TestSendEvent));

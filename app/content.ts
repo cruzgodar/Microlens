@@ -165,6 +165,10 @@ export interface ContentWindow
 	reload(): void;
 	back(): void;
 	forward(): void;
+	// ⌘← / ⌘→: to the start or end of the line in a text field, else back or forward (as in Safari).
+	historyKey(back: boolean): void;
+	// The page's icon URL, or "".
+	favicon(): string;
 	// The browser window's page area changed size or moved to a display with another scale factor.
 	setBrowseSize(size: BrowseSize): void;
 	// Clicks the page's Enter VR control (a few attempts while the page finishes loading).
@@ -503,12 +507,21 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 	});
 
 	// A new document has no WebXR session; lay it out at the browsing size again.
+	let favicon = "";
+	win.webContents.on("page-favicon-updated", (_event, favicons) =>
+	{
+		favicon = favicons[0] ?? "";
+		onNavigationState();
+	});
+
 	win.webContents.on("did-start-navigation", (details) =>
 	{
 		if (!details.isMainFrame || details.isSameDocument)
 		{
 			return;
 		}
+
+		favicon = "";
 
 		enterGeneration++;
 		if (xrStarted)
@@ -648,6 +661,47 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		{
 			win.webContents.navigationHistory.goForward();
 		},
+		historyKey(back: boolean)
+		{
+			// In a text field: to the start or end of the line, done in the page (the hidden page ignores a synthetic ⌘←).
+			// Returns false elsewhere.
+			const toLineEdge = `((back) => {
+				const el = document.activeElement;
+				if (!el) return false;
+				if (el.isContentEditable) {
+					getSelection().modify("move", back ? "backward" : "forward", "lineboundary");
+					return true;
+				}
+				const text = el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !/^(button|checkbox|radio|submit|reset|range|color|file|image|hidden)$/.test(el.type));
+				if (!text) return false;
+				const value = el.value;
+				let at = back ? 0 : value.length;
+				if (el.tagName === "TEXTAREA") {
+					const from = el.selectionStart;
+					at = back ? value.lastIndexOf("\\n", from - 1) + 1 : (value.indexOf("\\n", from) + 1 || value.length + 1) - 1;
+				}
+				try { el.setSelectionRange(at, at); } catch {}
+				return true;
+			})(${back})`;
+			win.webContents.executeJavaScript(toLineEdge, true).then((inField: boolean) =>
+			{
+				if (inField)
+				{
+					return;
+				}
+
+				if (back)
+				{
+					win.webContents.navigationHistory.goBack();
+				}
+
+				else
+				{
+					win.webContents.navigationHistory.goForward();
+				}
+			}).catch((error: unknown) => log(`⌘${back ? "←" : "→"} failed: ${String(error)}`));
+		},
+		favicon: () => favicon,
 		setBrowseSize(size: BrowseSize)
 		{
 			if (size.scale !== browse.scale)

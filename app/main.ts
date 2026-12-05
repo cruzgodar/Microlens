@@ -2,14 +2,14 @@
 // the page is in VR), and once it reports the eye size (or says the headset isn't connected yet), renders the page
 // (--url=..., else the last URL, else test-pages/stereo-colors.html) in a hidden offscreen window shown in the browser
 // window's page area. --no-xr skips OpenXR (browser only, for working without the headset).
-import { app, Menu, MenuItemConstructorOptions, powerSaveBlocker, screen, WebContents } from "electron";
+import { app, Menu, MenuItemConstructorOptions, nativeTheme, powerSaveBlocker, screen, WebContents } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { BrowseSize, ContentWindow, createContentWindow, SessionInfo, SurfaceInfo } from "./content";
 import { ensureServer, prepareHeadset } from "./headset";
 import { log, logFilePath } from "./log";
-import { createShellWindow, Shell } from "./shell";
+import { createShellWindow, Shell, toolbarColor } from "./shell";
 import type { GlassRect, HeadsetLink, PageArea, ShellState, SwipeEvent } from "./shell-protocol";
 import { installTestHook, TestEvent } from "./test-hook";
 
@@ -110,6 +110,7 @@ interface Addon
 	setGlass(rects: GlassRect[]): boolean;
 	captureWindow(path: string): string;
 	probeHeadset(): void;
+	setBackdrop(red: number, green: number, blue: number): void;
 	swipeStart(onEvent: (event: SwipeEvent) => void): void;
 	setSwipeEdges(back: boolean, forward: boolean): void;
 	testSendEvent(event: TestEvent): string;
@@ -125,10 +126,15 @@ function resolveUrl(arg: string | undefined): string
 		return defaultUrl;
 	}
 
-	// host:port/... (as typed in the shell) is http, not a URL scheme.
-	if (/^(localhost|[\d.]+|[\w-]+(\.[\w-]+)+)(:\d+)?(\/|$)/i.test(arg))
+	// host:port/... (as typed in the shell) is a web address, not a URL scheme: http for local servers, else https.
+	if (/^(localhost|[\d.]+)(:\d+)?(\/|$)/i.test(arg))
 	{
 		return `http://${arg}`;
+	}
+
+	if (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/|$)/i.test(arg))
+	{
+		return `https://${arg}`;
 	}
 
 	if (/^[a-z][a-z0-9+.-]*:/i.test(arg))
@@ -465,6 +471,7 @@ function shellState(): ShellState
 		link: connecting ? "connecting" : headsetLink,
 		glass,
 		recentUrls: saved.recentUrls ?? [],
+		favicon: contentWindow?.favicon() ?? "",
 	};
 }
 
@@ -521,6 +528,10 @@ function openShell(): void
 		{
 			contentWindow?.forward();
 		},
+		historyKey(back)
+		{
+			contentWindow?.historyKey(back);
+		},
 		exitVr()
 		{
 			contentWindow?.exitVr();
@@ -549,6 +560,8 @@ function openShell(): void
 
 	addon.pageViewAttach(shell.window.getNativeWindowHandle());
 	addon.pageViewSetHidden(true);
+	addon.setBackdrop(...toolbarColor());
+	nativeTheme.on("updated", () => addon.setBackdrop(...toolbarColor()));
 	glass = addon.setGlass([]);
 	log(`page view attached ${addon.pageViewPlacement()}, backing scale ${addon.pageViewScale()}, liquid glass ${glass ? "on" : "unavailable"}`);
 	if (process.env.TIDEPOOL_CAPTURE)

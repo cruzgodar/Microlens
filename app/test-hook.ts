@@ -354,18 +354,18 @@ export function installTestHook(deps: TestDeps): void
 			const top = sized.toBitmap();
 			const topWidth = sized.getSize().width;
 			const topHeight = Math.min(height, Math.round(top.length / 4 / topWidth));
-			// The web view is opaque in the window's background color where it's "transparent": take the native layers
-			// there (keyed on a corner pixel, behind the traffic lights).
-			const key = (Math.round(4 * scale) * topWidth + Math.round(4 * scale)) * 4;
-			const near = (i: number) => Math.abs(top[i] - top[key]) <= 3 && Math.abs(top[i + 1] - top[key + 1]) <= 3 && Math.abs(top[i + 2] - top[key + 2]) <= 3;
+			// The web view over the native layers, by its alpha (BGRA), as the window server composites them.
 			for (let y = 0; y < topHeight; y++)
 			{
 				for (let x = 0; x < Math.min(width, topWidth); x++)
 				{
 					const i = (y * topWidth + x) * 4;
-					if (!near(i))
+					const o = (y * width + x) * 4;
+					const a = top[i + 3] / 255;
+					for (let c = 0; c < 3; c++)
 					{
-						top.copy(base, (y * width + x) * 4, i, i + 4);
+						// capturePage's pixels are premultiplied.
+						base[o + c] = Math.min(255, Math.round(top[i + c] + base[o + c] * (1 - a)));
 					}
 				}
 			}

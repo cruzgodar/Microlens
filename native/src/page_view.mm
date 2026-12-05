@@ -33,6 +33,7 @@ namespace
 
 	TPPageView* g_view = nil;
 	TPPageView* g_glassLayer = nil; // holds the toolbar's glass capsules, between the page and the web view
+	TPPageView* g_backdrop = nil;   // the window's solid color, under the page
 	NSMutableArray<NSView*>* g_glass = nil;
 	std::string g_placement;
 	CALayer* g_content = nil;
@@ -186,10 +187,18 @@ namespace pageview
 			[names addObject:NSStringFromClass([child class])];
 		}
 
+		// Electron draws the web view transparent only with vibrancy, so the window's color is a view of its own over the
+		// vibrancy view, under the page and the glass.
+		g_backdrop = [[TPPageView alloc] initWithFrame:parent.bounds];
+		g_backdrop.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+		g_backdrop.wantsLayer = YES;
+		g_backdrop.layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+
 		if (web)
 		{
 			[parent addSubview:g_view positioned:NSWindowBelow relativeTo:web];
 			[parent addSubview:g_glassLayer positioned:NSWindowBelow relativeTo:web];
+			[parent addSubview:g_backdrop positioned:NSWindowBelow relativeTo:g_view];
 		}
 
 		else
@@ -200,6 +209,16 @@ namespace pageview
 		g_placement = std::string(web ? "under the web view (" : "over the window, no web view found (") + [[names componentsJoinedByString:@", "] UTF8String] + ")";
 
 		return "";
+	}
+
+	void setBackdrop(double red, double green, double blue)
+	{
+		if (g_backdrop)
+		{
+			CGColorRef color = CGColorCreateSRGB(red, green, blue, 1);
+			g_backdrop.layer.backgroundColor = color;
+			CGColorRelease(color);
+		}
 	}
 
 	std::string placement()
@@ -401,7 +420,9 @@ namespace pageview
 	{
 		[g_view removeFromSuperview];
 		[g_glassLayer removeFromSuperview];
+		[g_backdrop removeFromSuperview];
 		g_view = nil;
+		g_backdrop = nil;
 		g_glassLayer = nil;
 		g_glass = nil;
 		g_content = nil;

@@ -20,6 +20,7 @@ const status = $<HTMLButtonElement>("status");
 const page = $<HTMLDivElement>("page");
 const placeholder = $<HTMLDivElement>("placeholder");
 const exitVr = $<HTMLButtonElement>("exit-vr");
+const favicon = $<HTMLImageElement>("favicon");
 const swipeArrow = $<HTMLDivElement>("swipe");
 
 // Mouse input goes to the page only while it's laid out for the window (not while waiting or in VR, when the window
@@ -29,6 +30,9 @@ let pageExists = false;
 let currentUrl = "";
 let recentUrls: string[] = [];
 let link: ShellState["link"] = "starting";
+// The page's icon, unless it failed to load.
+let faviconUrl = "";
+let faviconFailed = "";
 
 // --- toolbar ---
 
@@ -58,9 +62,16 @@ function shortUrl(url: string): string
 	}
 }
 
+// Focused, the field shows the URL to edit: without https:// (as Chrome does), and without the slash of a bare host.
+function editUrl(url: string): string
+{
+	return url.replace(/^https:\/\//, "").replace(/^([^/]+)\/$/, "$1");
+}
+
 function showUrl(): void
 {
-	urlInput.value = document.activeElement === urlInput ? currentUrl : shortUrl(currentUrl);
+	urlInput.value = document.activeElement === urlInput ? editUrl(currentUrl) : shortUrl(currentUrl);
+	placeFavicon();
 }
 
 function go(url: string): void
@@ -193,7 +204,9 @@ function hideSuggestions(): void
 nav.addEventListener("submit", (event) =>
 {
 	event.preventDefault();
-	const url = selected >= 0 ? suggestions[selected] : urlInput.value.trim();
+	// The URL as shown when focused goes to exactly that URL.
+	const text = urlInput.value.trim();
+	const url = selected >= 0 ? suggestions[selected] : text === editUrl(currentUrl) ? currentUrl : text;
 	if (url)
 	{
 		go(url);
@@ -249,13 +262,6 @@ function centeredOffset(text: string): number
 	return Math.max(0, (textBox().width - textWidth(text)) / 2);
 }
 
-// Where the site starts in the full URL.
-function siteOffset(): number
-{
-	const at = currentUrl.indexOf(shortUrl(currentUrl));
-	return at > 0 ? textWidth(currentUrl.slice(0, at)) : 0;
-}
-
 let slideTimer = 0;
 
 // Moves the text from one indent to another, then back to the field's own alignment.
@@ -272,27 +278,52 @@ function slide(from: number, to: number): void
 	{
 		urlInput.classList.remove("sliding", "moving");
 		urlInput.style.textIndent = "";
+		placeFavicon();
 	}, 320);
 }
 
+// The page's icon sits just before the site, like Safari's; the pair is centered (the field's padding makes room).
+// Hidden while focused or sliding.
+function placeFavicon(): void
+{
+	const show = Boolean(faviconUrl) && faviconFailed !== faviconUrl && document.activeElement !== urlInput;
+	field.classList.toggle("has-favicon", show);
+	favicon.hidden = !show || urlInput.classList.contains("sliding");
+	if (!favicon.hidden)
+	{
+		const left = textBox().left + centeredOffset(urlInput.value) - field.getBoundingClientRect().left;
+		favicon.style.left = `${left - 22}px`;
+	}
+}
+
+favicon.addEventListener("error", () =>
+{
+	faviconFailed = faviconUrl;
+	placeFavicon();
+});
+
+new ResizeObserver(placeFavicon).observe(field);
+
+// The text slides from where it starts, centered, to the left (and back on blur).
 urlInput.addEventListener("focus", () =>
 {
 	const from = textBox().left + centeredOffset(urlInput.value);
 	field.classList.add("focused");
-	typed = currentUrl;
-	urlInput.value = currentUrl;
+	favicon.hidden = true;
+	typed = editUrl(currentUrl);
+	urlInput.value = typed;
 	urlInput.select();
 	urlInput.scrollLeft = 0;
 	if (currentUrl)
 	{
-		slide(from - textBox().left - siteOffset(), 0);
+		slide(from - textBox().left, 0);
 	}
 });
 
 urlInput.addEventListener("blur", () =>
 {
-	// Slides only if the full URL is still what's shown.
-	const from = urlInput.value === currentUrl && currentUrl ? textBox().left + siteOffset() - urlInput.scrollLeft : null;
+	// Slides only if the URL is still what's shown.
+	const from = currentUrl && urlInput.value === editUrl(currentUrl) ? textBox().left - urlInput.scrollLeft : null;
 	field.classList.remove("focused");
 	hideSuggestions();
 	showUrl();
@@ -399,6 +430,17 @@ shell.onState((state: ShellState) =>
 	if (document.activeElement !== urlInput)
 	{
 		showUrl();
+	}
+
+	if (state.favicon !== faviconUrl)
+	{
+		faviconUrl = state.favicon;
+		if (faviconUrl)
+		{
+			favicon.src = faviconUrl;
+		}
+
+		placeFavicon();
 	}
 
 	document.title = state.title ? `${state.title} — Tidepool` : "Tidepool";
@@ -625,10 +667,23 @@ function isMenuKey(event: KeyboardEvent): boolean
 	return event.metaKey && (event.altKey || menuKeys.has(event.key.toLowerCase()));
 }
 
+// ⌘← and ⌘→: main decides between moving in a text field and going back or forward.
+function isHistoryKey(event: KeyboardEvent): boolean
+{
+	return event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight");
+}
+
 page.addEventListener("keydown", (event) =>
 {
 	if (!pageExists || isMenuKey(event))
 	{
+		return;
+	}
+
+	if (isHistoryKey(event))
+	{
+		event.preventDefault();
+		shell.historyKey(event.key === "ArrowLeft");
 		return;
 	}
 
@@ -653,7 +708,7 @@ page.addEventListener("keydown", (event) =>
 page.addEventListener("keyup", (event) =>
 {
 	const name = keyName(event.key);
-	if (pageExists && name && !isMenuKey(event))
+	if (pageExists && name && !isMenuKey(event) && !isHistoryKey(event))
 	{
 		event.preventDefault();
 		shell.input({ type: "keyUp", keyCode: name, modifiers: modifiers(event) });

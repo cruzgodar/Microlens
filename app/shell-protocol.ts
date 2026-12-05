@@ -7,6 +7,7 @@ export const ShellChannels = {
 	reload: "shell:reload",
 	back: "shell:back",
 	forward: "shell:forward",
+	historyKey: "shell:history-key", // boolean back: ⌘← or ⌘→ on the page
 	exitVr: "shell:exit-vr",
 	connectHeadset: "shell:connect-headset",
 	glass: "shell:glass",             // GlassRect[]
@@ -35,6 +36,8 @@ export interface ShellState
 	// Native liquid glass shows behind the shapes sent with glass() (else the toolbar draws its own).
 	glass: boolean;
 	recentUrls: string[];
+	// The page's icon URL, or "".
+	favicon: string;
 }
 
 // Whether the headset is connected to WiVRn: "connecting" while starting WiVRn (and its client over USB) again.
@@ -91,6 +94,7 @@ export interface ShellBridge
 	reload(): void;
 	back(): void;
 	forward(): void;
+	historyKey(back: boolean): void;
 	exitVr(): void;
 	connectHeadset(): void;
 	glass(rects: GlassRect[]): void;

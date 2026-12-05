@@ -13,6 +13,9 @@ namespace pageview
 	// the shell's web view, which gets all mouse events. Returns an error or "".
 	std::string attach(void* nsView);
 
+	// The window's color, under the page and the toolbar (sRGB, 0 to 1).
+	void setBackdrop(double red, double green, double blue);
+
 	// Where attach put the layer, for the log.
 	std::string placement();
 
