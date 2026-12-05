@@ -222,6 +222,8 @@ namespace testinput
 
 		else
 		{
+			// Monitors don't see events sent to the window, so the glass gets them as from its monitor.
+			pageview::glassMouse((__bridge void*)event);
 			[window sendEvent:event];
 		}
 

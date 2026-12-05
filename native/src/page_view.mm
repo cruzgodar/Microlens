@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <dlfcn.h>
+#include <objc/message.h>
 
 
 // A view that only displays: hit testing returns nil, so clicks and scrolls reach the shell's web view below it.
@@ -36,6 +37,10 @@ namespace
 	TPPageView* g_backdrop = nil;   // the window's solid color, under the page
 	NSMutableArray<NSView*>* g_glass = nil;
 	std::string g_placement;
+	std::vector<bool> g_glassInteractive;
+	NSView* g_pressedGlass = nil; // the interactive glass the mouse went down in
+	NSPoint g_pressPoint;
+	id g_mouseMonitor = nil;
 	CALayer* g_content = nil;
 	id<MTLDevice> g_device = nil;
 	id<MTLCommandQueue> g_queue = nil;
@@ -206,6 +211,15 @@ namespace pageview
 			[parent addSubview:g_view positioned:NSWindowAbove relativeTo:nil];
 		}
 
+		if (!g_mouseMonitor)
+		{
+			g_mouseMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp handler:^NSEvent*(NSEvent* event)
+			{
+				glassMouse((__bridge void*)event);
+				return event;
+			}];
+		}
+
 		g_placement = std::string(web ? "under the web view (" : "over the window, no web view found (") + [[names componentsJoinedByString:@", "] UTF8String] + ")";
 
 		return "";
@@ -254,13 +268,84 @@ namespace pageview
 				NSGlassEffectView* glass = (NSGlassEffectView*)g_glass[i];
 				glass.frame = NSMakeRect(r.x, r.y, r.width, r.height);
 				glass.cornerRadius = r.radius;
-				glass.tintColor = r.tinted ? [NSColor controlAccentColor] : nil;
+				glass.tintColor = r.tint == "red" ? [NSColor systemRedColor] : r.tint == "accent" ? [NSColor controlAccentColor] : nil;
+				if (@available(macOS 27.0, *))
+				{
+					glass.effectIsInteractive = r.interactive;
+				}
+			}
+
+			g_glassInteractive.clear();
+			for (const Glass& r : rects)
+			{
+				g_glassInteractive.push_back(r.interactive);
 			}
 
 			return true;
 		}
 
 		return false;
+	}
+
+	// The state AppKit's own gesture recognizer gives an interactive glass view while it's pressed (private, macOS 27):
+	// pressed, where in the glass, and how far it's been dragged. The glass glows while pressed and stretches when dragged.
+	struct FlexGestureState
+	{
+		bool active;
+		CGPoint location;
+		CGSize translation;
+		uint64_t reserved;
+	};
+
+	void setFlexState(NSView* glass, const FlexGestureState& state)
+	{
+		SEL selector = sel_getUid("set_flexInteractionDirectGestureState:");
+		if ([glass respondsToSelector:selector])
+		{
+			((void (*)(id, SEL, FlexGestureState))objc_msgSend)(glass, selector, state);
+		}
+	}
+
+	void glassMouse(void* nsEvent)
+	{
+		NSEvent* event = (__bridge NSEvent*)nsEvent;
+		if (!g_glassLayer || event.window != g_glassLayer.window)
+		{
+			return;
+		}
+
+		NSEventType type = event.type;
+		if (type == NSEventTypeLeftMouseDown)
+		{
+			g_pressedGlass = nil;
+			NSPoint point = [g_glassLayer convertPoint:event.locationInWindow fromView:nil];
+			for (NSUInteger i = 0; i < g_glass.count && i < g_glassInteractive.size(); i++)
+			{
+				if (g_glassInteractive[i] && NSPointInRect(point, g_glass[i].frame))
+				{
+					g_pressedGlass = g_glass[i];
+				}
+			}
+		}
+
+		if (!g_pressedGlass)
+		{
+			return;
+		}
+
+		NSPoint location = [g_pressedGlass convertPoint:event.locationInWindow fromView:nil];
+		if (type == NSEventTypeLeftMouseDown)
+		{
+			g_pressPoint = location;
+		}
+
+		bool active = type != NSEventTypeLeftMouseUp;
+		setFlexState(g_pressedGlass, { active, location, CGSizeMake(location.x - g_pressPoint.x, location.y - g_pressPoint.y), 0 });
+
+		if (type == NSEventTypeLeftMouseUp)
+		{
+			g_pressedGlass = nil;
+		}
 	}
 
 	std::string capture(const std::string& path)

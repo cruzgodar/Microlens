@@ -18,6 +18,7 @@ const bridge: ShellBridge = {
 	onCursor: (handler) => ipcRenderer.on(ShellChannels.cursor, (_e, cursor: string) => handler(cursor)),
 	onFocusUrl: (handler) => ipcRenderer.on(ShellChannels.focusUrl, () => handler()),
 	onSwipe: (handler) => ipcRenderer.on(ShellChannels.swipe, (_e, event: SwipeEvent) => handler(event)),
+	onPopover: (handler) => ipcRenderer.on(ShellChannels.popover, (_e, text: string) => handler(text)),
 };
 
 contextBridge.exposeInMainWorld("tidepoolShell", bridge);

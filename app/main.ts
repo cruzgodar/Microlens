@@ -7,7 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { BrowseSize, ContentWindow, createContentWindow, SessionInfo, SurfaceInfo } from "./content";
-import { ensureServer, prepareHeadset } from "./headset";
+import { ensureServer, prepareHeadset, usbHeadsetPresent } from "./headset";
+import { closeStatus, headsetConnected } from "./wivrn-status";
 import { log, logFilePath } from "./log";
 import { createShellWindow, Shell, toolbarColor } from "./shell";
 import type { GlassRect, HeadsetLink, PageArea, ShellState, SwipeEvent } from "./shell-protocol";
@@ -246,7 +247,14 @@ let xrRunning = false;
 let quitting = false;
 let pageInXr = false;
 let headsetState = noXr ? "off" : "starting";
-let headsetLink: HeadsetLink = noXr ? "off" : "starting";
+// Whether the headset is connected to WiVRn, as the OpenXR thread last saw it (it only looks while it isn't).
+let headsetLink: "starting" | "connected" | "unavailable" = "starting";
+// From WiVRn's server (see wivrn-status.ts): whether the headset is connected, undefined without an answer.
+let wivrnHeadset: boolean | undefined;
+let usbHeadset = false;
+let startingUp = !noXr;
+// The test hook's stand-in for what WiVRn and adb say (see test-hook.ts).
+let fakeHeadset: "ready" | "present" | "absent" | null = null;
 let connecting = false;
 let glass = false;
 let pageArea: PageArea | undefined;
@@ -313,7 +321,7 @@ function onXrEvent(event: XrEvent): void
 
 			if (pageInXr)
 			{
-				connectHeadset();
+				connectHeadset(false);
 			}
 		}
 
@@ -393,9 +401,9 @@ function openContent(session: SessionInfo): void
 			addon.setPageXrActive(active);
 			if (active && !noXr)
 			{
-				if (headsetLink === "unavailable")
+				if (!headsetReady())
 				{
-					connectHeadset();
+					connectHeadset(false);
 				}
 
 				else
@@ -419,6 +427,18 @@ function openContent(session: SessionInfo): void
 			shell?.sendCursor(cursor);
 		},
 		onPinned: updateSwipeEdges,
+		allowVr()
+		{
+			if (noXr || headsetReady())
+			{
+				return true;
+			}
+
+			const link = currentLink();
+			log(`the page asked to enter VR, but the headset is ${link === "absent" ? "not plugged in" : "not connected to WiVRn"}`);
+			shell?.showPopover(link === "absent" ? "Attach a headset first." : "Connect the headset first.");
+			return false;
+		},
 	});
 	addon.pageViewSetHidden(false);
 	sendState();
@@ -435,8 +455,83 @@ function browseSize(): BrowseSize
 	};
 }
 
-// Starts WiVRn's server if it isn't running and, over USB, the headset's WiVRn client, then looks for the headset.
-function connectHeadset(): void
+// Whether VR can start: the headset is connected to WiVRn (by WiVRn's own account when it answers).
+function headsetReady(): boolean
+{
+	if (fakeHeadset)
+	{
+		return fakeHeadset === "ready";
+	}
+
+	return wivrnHeadset ?? headsetLink === "connected";
+}
+
+function currentLink(): HeadsetLink
+{
+	if (noXr)
+	{
+		return "off";
+	}
+
+	if (connecting)
+	{
+		return "connecting";
+	}
+
+	if (fakeHeadset)
+	{
+		return fakeHeadset;
+	}
+
+	if (headsetReady())
+	{
+		return "ready";
+	}
+
+	if (startingUp)
+	{
+		return "starting";
+	}
+
+	return usbHeadset ? "present" : "absent";
+}
+
+// Follows WiVRn's server (each second) and, while the headset isn't connected, whether it's plugged in (every 2 s).
+async function watchHeadset(): Promise<void>
+{
+	for (let tick = 0; !quitting; tick++)
+	{
+		const before = currentLink();
+		const wasConnected = wivrnHeadset;
+		wivrnHeadset = await headsetConnected();
+		if (wivrnHeadset !== wasConnected)
+		{
+			log(`WiVRn: headset ${wivrnHeadset === undefined ? "unknown (no answer from WiVRn)" : wivrnHeadset ? "connected" : "not connected"}`);
+			// The OpenXR thread takes the session's eye size from the headset as soon as it's there.
+			if (wivrnHeadset)
+			{
+				addon.probeHeadset();
+			}
+		}
+
+		if (!wivrnHeadset && tick % 2 === 0)
+		{
+			usbHeadset = await usbHeadsetPresent();
+		}
+
+		if (currentLink() !== before)
+		{
+			sendState();
+		}
+
+		await new Promise((resolve) => setTimeout(resolve, 1000));
+	}
+}
+
+// Starts WiVRn's server if it isn't running and, over USB, the headset's WiVRn client, then waits for the headset to
+// connect. From the toolbar's Connect Headset button, says what to do if it doesn't (the headset's client only starts
+// while it's worn).
+function connectHeadset(fromButton: boolean): void
 {
 	if (noXr || connecting)
 	{
@@ -446,11 +541,30 @@ function connectHeadset(): void
 	connecting = true;
 	sendState();
 	prepareHeadset()
+		.then(async () =>
+		{
+			addon.probeHeadset();
+			for (let i = 0; i < 16 && !quitting; i++)
+			{
+				wivrnHeadset = await headsetConnected();
+				if (headsetReady())
+				{
+					return;
+				}
+
+				await new Promise((resolve) => setTimeout(resolve, 500));
+			}
+
+			log("the headset didn't connect to WiVRn within 8 s");
+			if (fromButton)
+			{
+				shell?.showPopover("Put the headset on first.");
+			}
+		})
 		.catch((error: unknown) => log(`connecting the headset failed: ${String(error)}`))
 		.finally(() =>
 		{
 			connecting = false;
-			addon.probeHeadset();
 			sendState();
 		});
 }
@@ -468,7 +582,7 @@ function shellState(): ShellState
 		pageInXr,
 		waiting: !contentWindow,
 		headset: headsetState,
-		link: connecting ? "connecting" : headsetLink,
+		link: currentLink(),
 		glass,
 		recentUrls: saved.recentUrls ?? [],
 		favicon: contentWindow?.favicon() ?? "",
@@ -536,7 +650,7 @@ function openShell(): void
 		{
 			contentWindow?.exitVr();
 		},
-		connectHeadset,
+		connectHeadset: () => connectHeadset(true),
 		glass(rects)
 		{
 			addon.setGlass(rects);
@@ -618,6 +732,11 @@ function openShell(): void
 			pageArea: () => pageArea,
 			state: shellState,
 			navigate,
+			fakeHeadset(link)
+			{
+				fakeHeadset = link;
+				sendState();
+			},
 		});
 	}
 }
@@ -696,6 +815,7 @@ function requestQuit(reason: string): void
 	}
 
 	quitting = true;
+	closeStatus();
 	log(`quit requested (${reason})`);
 
 	if (!xrRunning)
@@ -756,6 +876,8 @@ app.whenReady().then(async () =>
 
 		// The window is up meanwhile, saying WiVRn is starting.
 		await prepareHeadset();
+		startingUp = false;
+		watchHeadset().catch((error: unknown) => log(`watching the headset failed: ${String(error)}`));
 		xrRunning = addon.start(onXrEvent);
 		log(`OpenXR thread ${xrRunning ? "started" : "FAILED to start"}`);
 	}

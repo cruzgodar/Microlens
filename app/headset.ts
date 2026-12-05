@@ -49,6 +49,27 @@ function isExecutable(file: string): boolean
 	}
 }
 
+// Whether a Quest is plugged in over USB (with USB debugging allowed or waiting to be), as adb sees it.
+export async function usbHeadsetPresent(): Promise<boolean>
+{
+	const adb = findAdb();
+	if (!adb)
+	{
+		return false;
+	}
+
+	try
+	{
+		const { stdout } = await run(adb, ["devices"], { timeout: 3000 });
+		return stdout.split("\n").slice(1).some((line) => /\t(device|unauthorized)\s*$/.test(line));
+	}
+
+	catch
+	{
+		return false;
+	}
+}
+
 export async function prepareHeadset(): Promise<void>
 {
 	if (!await serverRunning())

@@ -1,7 +1,7 @@
 // Cross-process messages between Electron main, the content page's preload and the page's main world.
 // Bump PROTOCOL_VERSION when a message shape changes.
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 // Per-eye size and refresh rate from the OpenXR session; sizes the content window.
 export interface SessionInfo
@@ -26,6 +26,8 @@ export const Channels = {
 	haptic: "tidepool:haptic",
 	// preload -> main: ResizeMessage when the page's render size changes (resolution scale).
 	resize: "tidepool:resize",
+	// preload -> main, sync: returns whether the page may start an immersive session (the headset is ready).
+	canEnterVr: "tidepool:can-enter-vr",
 	// preload -> main: PinnedMessage when the page's horizontal scroll reaches or leaves an edge (for swipes).
 	pinned: "tidepool:pinned",
 } as const;
@@ -126,6 +128,8 @@ export interface MainWorldBridge
 	// Registers the handler for FrameMessage JSON strings (replaces any previous one).
 	onFrame(handler: (json: string) => void): void;
 	haptic(hand: HapticMessage["hand"], intensity: number, durationMs: number): void;
+	// Whether an immersive session may start now; when not, the toolbar says why.
+	canEnterVr(): boolean;
 }
 
 export const bridgeKey = "__tidepool";

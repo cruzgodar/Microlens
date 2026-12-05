@@ -22,6 +22,7 @@ const placeholder = $<HTMLDivElement>("placeholder");
 const exitVr = $<HTMLButtonElement>("exit-vr");
 const favicon = $<HTMLImageElement>("favicon");
 const swipeArrow = $<HTMLDivElement>("swipe");
+const popover = $<HTMLDivElement>("popover");
 
 // Mouse input goes to the page only while it's laid out for the window (not while waiting or in VR, when the window
 // mirrors the left eye). Keys have no position, so they go whenever there's a page.
@@ -370,9 +371,59 @@ $<HTMLButtonElement>("reload").addEventListener("click", () => shell.reload());
 exitVr.addEventListener("click", () => shell.exitVr());
 status.addEventListener("click", () =>
 {
-	if (link === "unavailable")
+	if (link === "present")
 	{
+		hidePopover();
 		shell.connectHeadset();
+	}
+});
+
+// A note pointing up at the headset status, until it's clicked away or times out.
+let popoverTimer = 0;
+
+function showPopover(text: string): void
+{
+	popover.textContent = text;
+	popover.hidden = false;
+	placePopover();
+	popover.classList.remove("shown");
+	void popover.offsetWidth;
+	popover.classList.add("shown");
+	clearTimeout(popoverTimer);
+	popoverTimer = window.setTimeout(hidePopover, 5000);
+}
+
+function hidePopover(): void
+{
+	clearTimeout(popoverTimer);
+	popover.hidden = true;
+	popover.classList.remove("shown");
+}
+
+// Under the status, its arrow at the status's dot, kept inside the window.
+function placePopover(): void
+{
+	if (popover.hidden)
+	{
+		return;
+	}
+
+	const anchor = status.hidden ? exitVr.getBoundingClientRect() : status.getBoundingClientRect();
+	const dotX = status.hidden ? anchor.left + anchor.width / 2 : anchor.left + parseFloat(getComputedStyle(status).paddingLeft) + 4;
+	const width = popover.offsetWidth;
+	const left = Math.max(8, Math.min(window.innerWidth - width - 8, dotX - width / 2));
+	popover.style.left = `${left}px`;
+	popover.style.top = `${anchor.bottom + 10}px`;
+	popover.style.setProperty("--arrow-x", `${dotX - left}px`);
+}
+
+shell.onPopover(showPopover);
+window.addEventListener("resize", placePopover);
+document.addEventListener("mousedown", (event) =>
+{
+	if (!popover.hidden && event.target !== status)
+	{
+		hidePopover();
 	}
 });
 
@@ -416,11 +467,21 @@ shell.onSwipe((event) =>
 });
 
 const statusLabels: Record<ShellState["link"], string> = {
-	off: "No headset",
+	off: "No headset (--no-xr)",
 	starting: "Starting WiVRn…",
 	connecting: "Connecting…",
-	connected: "Headset ready",
-	unavailable: "Headset not connected",
+	ready: "Headset Ready",
+	present: "Connect Headset",
+	absent: "No Headset Present",
+};
+
+const statusTitles: Record<ShellState["link"], string> = {
+	off: "",
+	starting: "",
+	connecting: "Starting WiVRn and the headset's WiVRn client",
+	ready: "The headset is connected to WiVRn",
+	present: "Start WiVRn and the headset's WiVRn client",
+	absent: "Plug the headset in over USB, or connect it to WiVRn over Wi-Fi",
 };
 
 shell.onState((state: ShellState) =>
@@ -448,10 +509,17 @@ shell.onState((state: ShellState) =>
 	forward.disabled = !state.canGoForward;
 	progress.hidden = !state.loading;
 
+	if (state.link !== link && state.link === "ready")
+	{
+		hidePopover();
+	}
+
 	link = state.link;
 	status.textContent = statusLabels[state.link];
-	status.className = `capsule ${state.link}${state.link === "unavailable" ? " clickable" : ""}`;
-	status.title = state.link === "unavailable" ? "Click to start WiVRn and the headset's WiVRn client again" : `OpenXR: ${state.headset.toLowerCase()}`;
+	// A glass button while it can connect the headset (or is connecting it); plain text otherwise.
+	const button = state.link === "present" || state.link === "connecting";
+	status.className = `${state.link}${button ? " capsule" : ""}${state.link === "present" ? " interactive" : ""}`;
+	status.title = statusTitles[state.link];
 
 	pageExists = !state.waiting;
 	pageLive = pageExists && !state.pageInXr;
@@ -461,6 +529,7 @@ shell.onState((state: ShellState) =>
 
 	document.body.classList.toggle("glass", state.glass);
 	syncGlass();
+	placePopover();
 });
 
 shell.onCursor((cursor) =>
@@ -489,7 +558,7 @@ function syncGlass(): void
 			const r = capsule.getBoundingClientRect();
 			if (!capsule.hidden && r.width > 0)
 			{
-				rects.push({ x: r.left, y: r.top, width: r.width, height: r.height, radius: r.height / 2, tinted: capsule === exitVr });
+				rects.push({ x: r.left, y: r.top, width: r.width, height: r.height, radius: r.height / 2, tint: capsule === exitVr ? "red" : "", interactive: capsule.classList.contains("interactive") });
 			}
 		}
 

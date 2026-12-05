@@ -429,7 +429,7 @@ static Napi::Value PageViewPlacement(const Napi::CallbackInfo& info)
 	return Napi::String::New(info.Env(), pageview::placement());
 }
 
-// setGlass([{ x, y, width, height, radius, tinted }]): returns whether there is glass.
+// setGlass([{ x, y, width, height, radius, tint, interactive }]): returns whether there is glass.
 static Napi::Value SetGlass(const Napi::CallbackInfo& info)
 {
 	std::vector<pageview::Glass> rects;
@@ -440,7 +440,7 @@ static Napi::Value SetGlass(const Napi::CallbackInfo& info)
 		{
 			Napi::Object o = list.Get(i).As<Napi::Object>();
 			auto n = [&](const char* key) { Napi::Value v = o.Get(key); return v.IsNumber() ? v.As<Napi::Number>().DoubleValue() : 0.0; };
-			rects.push_back({ n("x"), n("y"), n("width"), n("height"), n("radius"), o.Get("tinted").ToBoolean().Value() });
+			rects.push_back({ n("x"), n("y"), n("width"), n("height"), n("radius"), o.Has("tint") && o.Get("tint").IsString() ? o.Get("tint").As<Napi::String>().Utf8Value() : std::string(), o.Get("interactive").ToBoolean().Value() });
 		}
 	}
 

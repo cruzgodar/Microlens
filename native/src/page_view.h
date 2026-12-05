@@ -27,12 +27,17 @@ namespace pageview
 		double width;
 		double height;
 		double radius;
-		bool tinted; // the accent color (the Exit VR button)
+		std::string tint; // "" (none), "red" or "accent"
+		bool interactive; // glows when pressed and stretches when dragged, like a glass button (macOS 27)
 	};
 
 	// Shows these glass shapes, replacing the last ones. False if there's no glass (before macOS 26, or the page
 	// layer couldn't go under the web view).
 	bool setGlass(const std::vector<Glass>& rects);
+
+	// A mouse event in the window (from the event monitor, or the test hook's own events, which skip monitors): passed
+	// to the interactive glass under it, which is under the web view and so never gets events itself.
+	void glassMouse(void* nsEvent);
 
 	// Debug: writes a PNG of the window, as on screen. Returns an error or "".
 	std::string capture(const std::string& path);

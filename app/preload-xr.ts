@@ -47,6 +47,10 @@ else
 		{
 			frameHandler = handler;
 		},
+		canEnterVr()
+		{
+			return ipcRenderer.sendSync(Channels.canEnterVr) === true;
+		},
 		haptic(hand, intensity, durationMs)
 		{
 			const message: HapticMessage = { version: PROTOCOL_VERSION, hand, intensity, durationMs };

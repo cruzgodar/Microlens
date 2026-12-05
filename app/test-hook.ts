@@ -36,6 +36,8 @@ export interface TestDeps
 	pageArea(): { x: number; y: number; width: number; height: number } | undefined;
 	state(): ShellState;
 	navigate(url: string): void;
+	// Shows the headset as ready, present or absent whatever WiVRn and adb say (null: what they say).
+	fakeHeadset(link: "ready" | "present" | "absent" | null): void;
 }
 
 // A point in window points: a CSS selector in the toolbar (its center), { x, y } in the window, or { page: [x, y] } in
@@ -382,6 +384,7 @@ export function installTestHook(deps: TestDeps): void
 			return file;
 		},
 
+		fakeHeadset: (link: "ready" | "present" | "absent" | null) => deps.fakeHeadset(link),
 		// Brings the window to the front and activates the app, taking focus from whatever the user is doing. Only
 		// with their OK.
 		focus()

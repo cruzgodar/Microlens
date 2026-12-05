@@ -404,6 +404,12 @@ const requestSession = xr.requestSession.bind(xr);
 xr.requestSession = async (mode: XRSessionMode, init?: XRSessionInit) =>
 {
 	log(`requestSession(${mode}, ${JSON.stringify(init ?? {})})`);
+	if (mode !== "inline" && !bridge.canEnterVr())
+	{
+		log(`requestSession(${mode}) refused: the headset isn't ready`);
+		throw new DOMException("Connect a headset before entering VR.", "NotAllowedError");
+	}
+
 	try
 	{
 		const session = await requestSession(mode, init);

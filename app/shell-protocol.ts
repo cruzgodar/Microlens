@@ -19,6 +19,7 @@ export const ShellChannels = {
 	cursor: "shell:cursor",           // CSS cursor name
 	focusUrl: "shell:focus-url",
 	swipe: "shell:swipe",             // SwipeEvent
+	popover: "shell:popover",         // string: a note pointing at the headset status
 } as const;
 
 export interface ShellState
@@ -40,8 +41,10 @@ export interface ShellState
 	favicon: string;
 }
 
-// Whether the headset is connected to WiVRn: "connecting" while starting WiVRn (and its client over USB) again.
-export type HeadsetLink = "off" | "starting" | "connecting" | "connected" | "unavailable";
+// The headset, as the toolbar shows it: "ready" once it's connected to WiVRn (VR can start), "present" while it's
+// plugged in over USB but not connected, "absent" with neither, "connecting" while starting WiVRn and the headset's
+// client, "starting" while WiVRn starts at launch, and "off" with --no-xr.
+export type HeadsetLink = "off" | "starting" | "connecting" | "ready" | "present" | "absent";
 
 // A glass shape behind the toolbar, in points from the window's top-left corner.
 export interface GlassRect
@@ -51,7 +54,9 @@ export interface GlassRect
 	width: number;
 	height: number;
 	radius: number;
-	tinted: boolean;
+	tint: "" | "red" | "accent";
+	// Glows when pressed and stretches when dragged, like a glass button.
+	interactive: boolean;
 }
 
 // A step of a two-finger swipe back or forward (see native/src/swipe.h).
@@ -105,4 +110,5 @@ export interface ShellBridge
 	onCursor(handler: (cursor: string) => void): void;
 	onFocusUrl(handler: () => void): void;
 	onSwipe(handler: (event: SwipeEvent) => void): void;
+	onPopover(handler: (text: string) => void): void;
 }

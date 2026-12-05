@@ -152,6 +152,8 @@ export interface ContentOptions
 	onCursor(cursor: string): void;
 	// The page's horizontal scroll reached or left an edge (see pinned()).
 	onPinned(): void;
+	// Whether the page may start an immersive session now (asked as it requests one).
+	allowVr(): boolean;
 }
 
 export interface ContentWindow
@@ -187,7 +189,7 @@ export interface ContentWindow
 
 export function createContentWindow(options: ContentOptions): ContentWindow
 {
-	const { url, session, sink, renderScale, onXrState, onNavigationState, onLoadFailed, onCursor, onPinned } = options;
+	const { url, session, sink, renderScale, onXrState, onNavigationState, onLoadFailed, onCursor, onPinned, allowVr } = options;
 	let { autoEnter, browse } = options;
 	const width = browse.width;
 	const height = browse.height;
@@ -231,6 +233,11 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		logFirstMessage(Channels.sessionInfo);
 		const reply: SessionInfoReply = { version: PROTOCOL_VERSION, session, renderScale };
 		event.returnValue = reply;
+	});
+
+	ipcMain.on(Channels.canEnterVr, (event) =>
+	{
+		event.returnValue = allowVr();
 	});
 
 	ipcMain.on(Channels.xrState, (_event, message: XrStateMessage) =>
@@ -508,6 +515,45 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 
 	// A new document has no WebXR session; lay it out at the browsing size again.
 	let favicon = "";
+
+	function originOf(address: string): string
+	{
+		try
+		{
+			return new URL(address).origin;
+		}
+
+		catch
+		{
+			return "";
+		}
+	}
+
+	// The page's icon link, or the site's /favicon.ico, when Chromium hasn't reported one.
+	function findFavicon()
+	{
+		const script = `(() =>
+		{
+			const link = document.querySelector("link[rel~='icon']");
+			if (link && link.href)
+			{
+				return link.href;
+			}
+
+			return location.protocol.startsWith("http") ? location.origin + "/favicon.ico" : "";
+		})()`;
+		win.webContents.executeJavaScript(script)
+			.then((found: unknown) =>
+			{
+				if (!favicon && typeof found === "string" && found)
+				{
+					favicon = found;
+					onNavigationState();
+				}
+			})
+			.catch((error: unknown) => log(`looking for the favicon failed: ${String(error)}`));
+	}
+
 	win.webContents.on("page-favicon-updated", (_event, favicons) =>
 	{
 		favicon = favicons[0] ?? "";
@@ -521,7 +567,11 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 			return;
 		}
 
-		favicon = "";
+		// Chromium doesn't report the icon again when it hasn't changed (a reload, say), so keep it within a site.
+		if (originOf(details.url) !== originOf(win.webContents.getURL()))
+		{
+			favicon = "";
+		}
 
 		enterGeneration++;
 		if (xrStarted)
@@ -568,6 +618,11 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 	win.webContents.on("did-finish-load", () =>
 	{
 		log(`page loaded: ${win.webContents.getURL()}`);
+		if (!favicon)
+		{
+			findFavicon();
+		}
+
 		if (autoEnter)
 		{
 			tryEnterVr(1, autoEnterAttempts, enterGeneration);
