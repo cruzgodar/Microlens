@@ -55,6 +55,11 @@ else
 		{
 			return ipcRenderer.sendSync(Channels.dialog, message);
 		},
+		wheelHandled(handled)
+		{
+			wheelHandled = handled;
+			queuePinned();
+		},
 		haptic(hand, intensity, durationMs)
 		{
 			const message: HapticMessage = { version: PROTOCOL_VERSION, hand, intensity, durationMs };
@@ -74,6 +79,8 @@ else
 // something scrolled, even unchanged: main assumes the page left an edge as soon as it scrolls away from it.
 let pointed: Element | null = null;
 let pinnedQueued = false;
+// From the page's main world (see xr-page.ts).
+let wheelHandled = false;
 
 function atEdges(el: Element): { left: boolean; right: boolean; top: boolean; bottom: boolean }
 {
@@ -140,7 +147,7 @@ function reportPinned(): void
 		add(root);
 	}
 
-	const message: PinnedMessage = { version: PROTOCOL_VERSION, ...pinned, scrollsX, background: backgroundOf() };
+	const message: PinnedMessage = { version: PROTOCOL_VERSION, ...pinned, scrollsX, background: backgroundOf(), wheelHandled };
 	ipcRenderer.send(Channels.pinned, message);
 }
 

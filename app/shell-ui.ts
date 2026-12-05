@@ -23,7 +23,6 @@ const placeholder = $<HTMLDivElement>("placeholder");
 const exitVr = $<HTMLButtonElement>("exit-vr");
 const favicon = $<HTMLImageElement>("favicon");
 const swipeArrow = $<HTMLDivElement>("swipe");
-const popover = $<HTMLDivElement>("popover");
 
 // Mouse input goes to the page only while it's laid out for the window (not while waiting or in VR, when the window
 // mirrors the left eye). Keys have no position, so they go whenever there's a page.
@@ -64,16 +63,16 @@ function shortUrl(url: string): string
 	}
 }
 
-// Focused, the field shows the URL to edit: without https:// (as Chrome does), and without the slash of a bare host.
+// Focused, the field shows the full URL to edit, without the slash of a bare host.
 function editUrl(url: string): string
 {
-	return url.replace(/^https:\/\//, "").replace(/^([^/]+)\/$/, "$1");
+	return url.replace(/^([a-z]+:\/\/[^/]+)\/$/i, "$1");
 }
 
 function showUrl(): void
 {
 	urlInput.value = document.activeElement === urlInput ? editUrl(currentUrl) : shortUrl(currentUrl);
-	placeFavicon();
+	placeUrl();
 }
 
 function go(url: string): void
@@ -96,7 +95,7 @@ let typed = "";
 function completion(url: string, text: string): string
 {
 	const full = displayUrl(url);
-	for (const candidate of [full, full.replace(/^www\./, "")])
+	for (const candidate of [url, full, full.replace(/^www\./, "")])
 	{
 		if (text && candidate.toLowerCase().startsWith(text.toLowerCase()))
 		{
@@ -237,101 +236,160 @@ urlInput.addEventListener("mousedown", (event) =>
 	}
 });
 
-// Focusing slides the site from the middle of the field to where it sits in the full URL at the left, and back on
-// blur, as in Safari.
-const measure = document.createElement("canvas").getContext("2d")!;
+// Unfocused, the field shows the site with its icon, centered; focusing slides them to the left as the rest of the URL
+// (scheme, path) fades in, and blurring slides them back. That's drawn by #url-display, over the field's own text,
+// which is hidden meanwhile (and while unfocused). The display stays laid out (invisible while focused) to be measured.
+const urlDisplay = $<HTMLDivElement>("url-display");
+const urlPre = $<HTMLSpanElement>("url-pre");
+const urlHost = $<HTMLSpanElement>("url-host");
+const urlPost = $<HTMLSpanElement>("url-post");
+// The icon's width and the gap after it.
+const faviconSpace = 22;
 
-function textWidth(text: string): number
+// The URL to edit, split around the part shown unfocused. Null if that part isn't in it as is.
+function urlParts(url: string): { pre: string; host: string; post: string } | null
 {
-	measure.font = getComputedStyle(urlInput).font;
-	return measure.measureText(text).width;
+	const full = editUrl(url);
+	const short = shortUrl(url);
+	const at = short ? full.indexOf(short) : -1;
+	return at < 0 ? null : { pre: full.slice(0, at), host: short, post: full.slice(at + short.length) };
 }
 
-// The left of the field's text box, and its width, in window coordinates.
+function hasFavicon(): boolean
+{
+	return Boolean(faviconUrl) && faviconFailed !== faviconUrl;
+}
+
+// The left of the field's text box, and its width, relative to the field.
 function textBox(): { left: number; width: number }
 {
 	const style = getComputedStyle(urlInput);
 	const left = parseFloat(style.paddingLeft);
 	return {
-		left: urlInput.getBoundingClientRect().left + left,
+		left: urlInput.getBoundingClientRect().left - field.getBoundingClientRect().left + left,
 		width: urlInput.clientWidth - left - parseFloat(style.paddingRight),
 	};
 }
 
-// Where text of this width starts when centered (or at the left, if it doesn't fit).
-function centeredOffset(text: string): number
+// Where the site starts (and the icon, before it) in the field as it's laid out now: centered with its icon when
+// unfocused, at the left after the icon when focused.
+function hostPosition(): { host: number; icon: number }
 {
-	return Math.max(0, (textBox().width - textWidth(text)) / 2);
+	const box = textBox();
+	const icon = hasFavicon() ? faviconSpace : 0;
+	if (field.classList.contains("focused"))
+	{
+		return { host: box.left + urlHost.offsetLeft - urlPre.offsetLeft - urlInput.scrollLeft, icon: box.left - icon };
+	}
+
+	const left = box.left + Math.max(0, (box.width - icon - urlHost.offsetWidth) / 2);
+	return { host: left + icon, icon: left };
+}
+
+// Puts the display (and icon) where the layout says, with the scheme and path shown or not.
+function placeDisplay(full: boolean): void
+{
+	const { host, icon } = hostPosition();
+	urlDisplay.style.transform = `translateX(${host - urlHost.offsetLeft}px)`;
+	favicon.style.transform = `translateX(${icon}px)`;
+	urlDisplay.classList.toggle("full", full);
 }
 
 let slideTimer = 0;
 
-// Moves the text from one indent to another, then back to the field's own alignment.
-function slide(from: number, to: number): void
+// Slides from where things are now to where the layout puts them after change(), with the scheme and path fading to
+// full or not; the field's text shows again once it's done if it's focused.
+function slideTo(change: () => void, full: boolean): void
 {
 	window.clearTimeout(slideTimer);
-	urlInput.classList.remove("moving");
-	urlInput.classList.add("sliding");
-	urlInput.style.textIndent = `${from}px`;
-	void urlInput.offsetWidth;
-	urlInput.classList.add("moving");
-	urlInput.style.textIndent = `${to}px`;
+	field.classList.add("sliding");
+	change();
+	void urlDisplay.offsetWidth;
+	field.classList.add("moving");
+	placeDisplay(full);
 	slideTimer = window.setTimeout(() =>
 	{
-		urlInput.classList.remove("sliding", "moving");
-		urlInput.style.textIndent = "";
-		placeFavicon();
+		field.classList.remove("sliding", "moving");
+		placeUrl();
 	}, 320);
 }
 
-// The page's icon sits just before the site, like Safari's; the pair is centered (the field's padding makes room).
-// Hidden while focused or sliding.
-function placeFavicon(): void
+// The display and icon at rest: the display shows the site while unfocused, and the field its own text while focused.
+function placeUrl(): void
 {
-	const show = Boolean(faviconUrl) && faviconFailed !== faviconUrl && document.activeElement !== urlInput;
-	field.classList.toggle("has-favicon", show);
-	favicon.hidden = !show || urlInput.classList.contains("sliding");
-	if (!favicon.hidden)
+	favicon.hidden = !hasFavicon();
+	field.classList.toggle("has-favicon", hasFavicon());
+	if (field.classList.contains("sliding"))
 	{
-		const left = textBox().left + centeredOffset(urlInput.value) - field.getBoundingClientRect().left;
-		favicon.style.left = `${left - 22}px`;
+		return;
 	}
+
+	const focused = field.classList.contains("focused");
+	const parts = currentUrl ? urlParts(currentUrl) ?? { pre: "", host: shortUrl(currentUrl), post: "" } : null;
+	field.classList.toggle("has-url", Boolean(parts));
+	urlPre.textContent = parts?.pre ?? "";
+	urlHost.textContent = parts?.host ?? "";
+	urlPost.textContent = parts?.post ?? "";
+	placeDisplay(focused);
+	favicon.hidden ||= !parts;
 }
 
 favicon.addEventListener("error", () =>
 {
 	faviconFailed = faviconUrl;
-	placeFavicon();
+	placeUrl();
 });
 
-new ResizeObserver(placeFavicon).observe(field);
+new ResizeObserver(() => placeUrl()).observe(field);
 
-// The text slides from where it starts, centered, to the left (and back on blur).
 urlInput.addEventListener("focus", () =>
 {
-	const from = textBox().left + centeredOffset(urlInput.value);
-	field.classList.add("focused");
-	favicon.hidden = true;
 	typed = editUrl(currentUrl);
-	urlInput.value = typed;
-	urlInput.select();
-	urlInput.scrollLeft = 0;
-	if (currentUrl)
+	const slides = Boolean(currentUrl && urlParts(currentUrl));
+	const focus = () =>
 	{
-		slide(from - textBox().left, 0);
+		field.classList.add("focused");
+		urlInput.value = typed;
+		urlInput.select();
+		urlInput.scrollLeft = 0;
+	};
+
+	if (slides)
+	{
+		slideTo(focus, true);
+	}
+
+	else
+	{
+		focus();
+		placeUrl();
 	}
 });
 
 urlInput.addEventListener("blur", () =>
 {
-	// Slides only if the URL is still what's shown.
-	const from = currentUrl && urlInput.value === editUrl(currentUrl) ? textBox().left - urlInput.scrollLeft : null;
-	field.classList.remove("focused");
 	hideSuggestions();
-	showUrl();
-	if (from !== null)
+	// Slides back only if the URL is still what's shown.
+	const slides = Boolean(currentUrl && urlInput.value === editUrl(currentUrl) && urlParts(currentUrl));
+	const blur = () =>
 	{
-		slide(from - textBox().left, centeredOffset(urlInput.value));
+		field.classList.remove("focused");
+		showUrl();
+	};
+
+	if (slides)
+	{
+		// From where the field's text is (it may be scrolled).
+		window.clearTimeout(slideTimer);
+		field.classList.remove("moving");
+		field.classList.add("sliding");
+		placeDisplay(true);
+		slideTo(blur, false);
+	}
+
+	else
+	{
+		blur();
 	}
 });
 
@@ -374,57 +432,7 @@ status.addEventListener("click", () =>
 {
 	if (link === "present")
 	{
-		hidePopover();
 		shell.connectHeadset();
-	}
-});
-
-// A note pointing up at the headset status, until it's clicked away or times out.
-let popoverTimer = 0;
-
-function showPopover(text: string): void
-{
-	popover.textContent = text;
-	popover.hidden = false;
-	placePopover();
-	popover.classList.remove("shown");
-	void popover.offsetWidth;
-	popover.classList.add("shown");
-	clearTimeout(popoverTimer);
-	popoverTimer = window.setTimeout(hidePopover, 5000);
-}
-
-function hidePopover(): void
-{
-	clearTimeout(popoverTimer);
-	popover.hidden = true;
-	popover.classList.remove("shown");
-}
-
-// Under the status, its arrow at the status's dot, kept inside the window.
-function placePopover(): void
-{
-	if (popover.hidden)
-	{
-		return;
-	}
-
-	const anchor = status.hidden ? exitVr.getBoundingClientRect() : status.getBoundingClientRect();
-	const dotX = status.hidden ? anchor.left + anchor.width / 2 : anchor.left + parseFloat(getComputedStyle(status).paddingLeft) + 4;
-	const width = popover.offsetWidth;
-	const left = Math.max(8, Math.min(window.innerWidth - width - 8, dotX - width / 2));
-	popover.style.left = `${left}px`;
-	popover.style.top = `${anchor.bottom + 10}px`;
-	popover.style.setProperty("--arrow-x", `${dotX - left}px`);
-}
-
-shell.onPopover(showPopover);
-window.addEventListener("resize", placePopover);
-document.addEventListener("mousedown", (event) =>
-{
-	if (!popover.hidden && event.target !== status)
-	{
-		hidePopover();
 	}
 });
 
@@ -454,6 +462,7 @@ function endSwipe(className: "leaving" | "returning"): void
 	if (className === "leaving")
 	{
 		swipeArrow.style.opacity = "0";
+		swipeArrow.style.transform += " scale(1.25)";
 	}
 
 	else
@@ -536,18 +545,13 @@ shell.onState((state: ShellState) =>
 			favicon.src = faviconUrl;
 		}
 
-		placeFavicon();
+		placeUrl();
 	}
 
 	document.title = state.title ? `${state.title} — Tidepool` : "Tidepool";
 	back.disabled = !state.canGoBack;
 	forward.disabled = !state.canGoForward;
 	progress.hidden = !state.loading;
-
-	if (state.link !== link && state.link === "ready")
-	{
-		hidePopover();
-	}
 
 	link = state.link;
 	statusLabel.textContent = statusLabels[state.link];
@@ -566,7 +570,6 @@ shell.onState((state: ShellState) =>
 	document.body.classList.toggle("theme-dark", state.theme?.dark === true);
 	document.body.classList.toggle("theme-light", state.theme?.dark === false);
 	syncGlass();
-	placePopover();
 });
 
 shell.onCursor((cursor) =>
@@ -832,11 +835,6 @@ shell.onGlassEvent((event) =>
 
 	else if (event.type === "down")
 	{
-		if (target !== status)
-		{
-			hidePopover();
-		}
-
 		pressedButton = target && !target.disabled ? target : null;
 		setClass(capsule, "hover", null);
 		setClass(capsule, "pressed", pressedButton);

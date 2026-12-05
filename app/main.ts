@@ -586,12 +586,25 @@ function connectHeadset(): Promise<boolean>
 	return connectAttempt;
 }
 
-function cannotConnect(): void
+// A warning alert on the browser window, resolved once it's dismissed.
+async function warn(message: string, detail: string): Promise<void>
 {
-	const options = { type: "warning" as const, message: "Cannot connect to headset.", detail: "Make sure it is plugged in and worn, then try again.", buttons: ["OK"] };
+	const options = { type: "warning" as const, message, detail, buttons: ["OK"] };
 	const owner = shell?.window;
-	(owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options))
-		.catch((error: unknown) => log(`showing the connection alert failed: ${String(error)}`));
+	try
+	{
+		await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
+	}
+
+	catch (error)
+	{
+		log(`showing the alert "${message}" failed: ${String(error)}`);
+	}
+}
+
+function cannotConnect(): Promise<void>
+{
+	return warn("Cannot connect to headset.", "Make sure it is plugged in and worn, then try again.");
 }
 
 // The headset session's state once it's running (frames are being shown in the headset).
@@ -633,9 +646,9 @@ async function startHeadsetSession(): Promise<boolean>
 }
 
 // Asked as the page requests an immersive session (which waits meanwhile). Whatever stands in the way is handled
-// here, so the page either enters VR with the headset already showing it or hears nothing back: it's told to attach
-// or put on the headset, connected if it can be, and the headset session started. On false the page's request is left
-// pending, so it never sees a failure.
+// here, so the page only enters VR with the headset already showing it: the headset is connected if it can be and the
+// headset session started. Otherwise an alert says what's wrong, and once it's dismissed the page's request is
+// rejected (before anything about the page has changed).
 let preparingVr: Promise<boolean> | undefined;
 
 function prepareVr(): Promise<boolean>
@@ -662,7 +675,9 @@ async function prepareVrOnce(): Promise<boolean>
 	if (link === "absent" || link === "notWorn")
 	{
 		log(`the page asked to enter VR, but the headset is ${link === "absent" ? "not plugged in" : "not worn"}`);
-		shell?.showPopover(link === "absent" ? "Attach a headset first." : "Put the headset on first.");
+		await (link === "absent"
+			? warn("No headset is attached.", "Plug in the headset, then try again.")
+			: warn("The headset isn't being worn.", "Put on the headset, then try again."));
 		return false;
 	}
 
@@ -676,14 +691,14 @@ async function prepareVrOnce(): Promise<boolean>
 		log("the page asked to enter VR; connecting the headset first");
 		if (!await connectHeadset())
 		{
-			cannotConnect();
+			await cannotConnect();
 			return false;
 		}
 	}
 
 	if (!await startHeadsetSession())
 	{
-		cannotConnect();
+		await cannotConnect();
 		return false;
 	}
 
@@ -792,12 +807,22 @@ function sendState(): void
 // scrolls sideways and a swipe wouldn't go back or forward instead.
 let lastOverscrollColor = "";
 
+let lastWheelHandled = false;
+
 function updateSwipeEdges(): void
 {
 	const page = pageInXr ? undefined : contentWindow;
 	const pinned = page?.pinned();
-	const back = Boolean(pinned?.left && page?.canGoBack());
-	const forward = Boolean(pinned?.right && page?.canGoForward());
+	// Under the mouse, the page's own wheel handler gets the scroll, and neither swipes nor rubber-banding take it.
+	const free = Boolean(pinned) && !pinned?.wheelHandled;
+	if (Boolean(pinned?.wheelHandled) !== lastWheelHandled)
+	{
+		lastWheelHandled = Boolean(pinned?.wheelHandled);
+		log(lastWheelHandled ? "the page handles the wheel under the mouse: no swipes or rubber-banding there" : "the page doesn't handle the wheel under the mouse");
+	}
+
+	const back = Boolean(free && pinned?.left && page?.canGoBack());
+	const forward = Boolean(free && pinned?.right && page?.canGoForward());
 	addon.setSwipeEdges(back, forward);
 	addon.setRubberbandEnabled(Boolean(page));
 	if (!pinned)
@@ -805,11 +830,14 @@ function updateSwipeEdges(): void
 		return;
 	}
 
-	addon.setScrollEdges(pinned.scrollsX && pinned.left && !back, pinned.scrollsX && pinned.right && !forward, pinned.top, pinned.bottom);
-	if (pinned.background !== lastOverscrollColor)
+	addon.setScrollEdges(free && pinned.scrollsX && pinned.left && !back, free && pinned.scrollsX && pinned.right && !forward, free && pinned.top, free && pinned.bottom);
+	// Past the page's edge: its theme color if it has one, else its background.
+	const theme = pageTheme();
+	const background = theme ? `rgb(${[1, 3, 5].map((i) => parseInt(theme.color.slice(i, i + 2), 16)).join(", ")})` : pinned.background;
+	if (background !== lastOverscrollColor)
 	{
-		lastOverscrollColor = pinned.background;
-		const [r, g, b] = (pinned.background.match(/[\d.]+/g) ?? ["255", "255", "255"]).map(Number);
+		lastOverscrollColor = background;
+		const [r, g, b] = (background.match(/[\d.]+/g) ?? ["255", "255", "255"]).map(Number);
 		addon.setOverscrollColor(r, g, b);
 	}
 }
@@ -868,7 +896,7 @@ function openShell(): void
 				{
 					if (!connected)
 					{
-						cannotConnect();
+						void cannotConnect();
 					}
 				})
 				.catch(() => {});

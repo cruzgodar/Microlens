@@ -390,7 +390,6 @@ function onSessionEnded(detail: string): void
 	bridge.xrState("ended", detail);
 }
 
-// Log what the page asks for, and notice when a session starts.
 // The page's own window is hidden (it renders offscreen), so its dialogs are shown on the browser window instead.
 window.alert = (text?: unknown) =>
 {
@@ -403,6 +402,85 @@ window.prompt = (text?: unknown, defaultValue?: unknown) =>
 	return typeof reply === "string" ? reply : null;
 };
 
+// Wheel listeners that may cancel the scroll, so main lets the page handle scrolls over them (a canvas that zooms,
+// say) instead of swiping or rubber-banding. As in Chromium, listeners on the window, document and body are passive
+// unless they say otherwise; elsewhere they aren't unless they say so.
+const wheelTypes = new Set(["wheel", "mousewheel", "DOMMouseScroll"]);
+const wheelListeners = new WeakMap<EventTarget, Set<string>>();
+const listenerIds = new WeakMap<object, number>();
+let nextListenerId = 1;
+
+function listenerKey(listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): string
+{
+	if (!listenerIds.has(listener))
+	{
+		listenerIds.set(listener, nextListenerId++);
+	}
+
+	const capture = typeof options === "boolean" ? options : Boolean(options?.capture);
+	return `${listenerIds.get(listener)}:${capture}`;
+}
+
+const addEventListener = EventTarget.prototype.addEventListener;
+const removeEventListener = EventTarget.prototype.removeEventListener;
+EventTarget.prototype.addEventListener = function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions)
+{
+	if (listener && wheelTypes.has(type))
+	{
+		const passive = typeof options === "object" ? options.passive : undefined;
+		const documentLevel = this === window || this === document || this === document.documentElement || this === document.body;
+		if (documentLevel ? passive === false : passive !== true)
+		{
+			let keys = wheelListeners.get(this);
+			if (!keys)
+			{
+				keys = new Set();
+				wheelListeners.set(this, keys);
+			}
+
+			keys.add(listenerKey(listener, options));
+		}
+	}
+
+	return addEventListener.call(this, type, listener, options);
+};
+
+EventTarget.prototype.removeEventListener = function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions)
+{
+	if (listener && wheelTypes.has(type))
+	{
+		wheelListeners.get(this)?.delete(listenerKey(listener, options));
+	}
+
+	return removeEventListener.call(this, type, listener, options);
+};
+
+function handlesWheel(target: EventTarget): boolean
+{
+	return (wheelListeners.get(target)?.size ?? 0) > 0 || (target instanceof HTMLElement && target !== document.body && typeof target.onwheel === "function");
+}
+
+let wheelHandled = false;
+addEventListener.call(window, "mousemove", (event: Event) =>
+{
+	let handled = false;
+	for (const target of event.composedPath())
+	{
+		if (handlesWheel(target))
+		{
+			handled = true;
+			break;
+		}
+	}
+
+	if (handled !== wheelHandled)
+	{
+		wheelHandled = handled;
+		bridge.wheelHandled(handled);
+	}
+}, { capture: true, passive: true });
+
+// Log what the page asks for, and notice when a session starts.
 const xr = navigator.xr!;
 const isSessionSupported = xr.isSessionSupported.bind(xr);
 xr.isSessionSupported = async (mode: XRSessionMode) =>
@@ -416,11 +494,11 @@ const requestSession = xr.requestSession.bind(xr);
 xr.requestSession = async (mode: XRSessionMode, init?: XRSessionInit) =>
 {
 	log(`requestSession(${mode}, ${JSON.stringify(init ?? {})})`);
-	// Left pending when VR can't start: the toolbar says why, and the page never hears of a failure.
+	// Rejected when VR can't start, after Tidepool's alert says why (nothing about the page has changed yet).
 	if (mode !== "inline" && !await bridge.prepareVr())
 	{
-		log(`requestSession(${mode}) held: the headset isn't ready`);
-		return new Promise<XRSession>(() => {});
+		log(`requestSession(${mode}) rejected: the headset isn't ready`);
+		throw new DOMException("The headset isn't ready.", "NotAllowedError");
 	}
 
 	try

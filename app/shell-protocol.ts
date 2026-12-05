@@ -19,7 +19,6 @@ export const ShellChannels = {
 	cursor: "shell:cursor",           // CSS cursor name
 	focusUrl: "shell:focus-url",
 	swipe: "shell:swipe",             // SwipeEvent
-	popover: "shell:popover",         // string: a note pointing at the headset status
 	glassEvent: "shell:glass-event",  // GlassEvent
 } as const;
 
@@ -128,6 +127,5 @@ export interface ShellBridge
 	onCursor(handler: (cursor: string) => void): void;
 	onFocusUrl(handler: () => void): void;
 	onSwipe(handler: (event: SwipeEvent) => void): void;
-	onPopover(handler: (text: string) => void): void;
 	onGlassEvent(handler: (event: GlassEvent) => void): void;
 }

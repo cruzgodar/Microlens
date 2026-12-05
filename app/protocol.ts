@@ -47,6 +47,9 @@ export interface PinnedMessage
 	scrollsX: boolean;
 	// The page's background color (CSS), shown past its edges while rubber-banding.
 	background: string;
+	// Whether something under the mouse has a wheel listener that may cancel the scroll (the page's own handling then
+	// comes before swipes and rubber-banding).
+	wheelHandled: boolean;
 }
 
 export interface DialogMessage
@@ -147,11 +150,13 @@ export interface MainWorldBridge
 	// Registers the handler for FrameMessage JSON strings (replaces any previous one).
 	onFrame(handler: (json: string) => void): void;
 	haptic(hand: HapticMessage["hand"], intensity: number, durationMs: number): void;
-	// Gets the headset ready for an immersive session and resolves whether it may start; when not, the toolbar says
+	// Gets the headset ready for an immersive session and resolves whether it may start; when not, an alert has said
 	// why.
 	prepareVr(): Promise<boolean>;
 	// The page's alert(), confirm() and prompt(), shown on the browser window (the page's own window is hidden).
 	dialog(message: DialogMessage): DialogReply;
+	// Whether something under the mouse now has a wheel listener that may cancel the scroll.
+	wheelHandled(handled: boolean): void;
 }
 
 export const bridgeKey = "__tidepool";

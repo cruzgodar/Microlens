@@ -31,7 +31,6 @@ export interface Shell
 	focusUrl(): void;
 	sendSwipe(event: SwipeEvent): void;
 	// A note under the headset status (why VR can't start, or what to do to connect).
-	showPopover(text: string): void;
 	sendGlassEvent(event: GlassEvent): void;
 }
 
@@ -110,7 +109,6 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 		sendCursor: (cursor) => send(ShellChannels.cursor, cursor),
 		focusUrl: () => send(ShellChannels.focusUrl),
 		sendSwipe: (event) => send(ShellChannels.swipe, event),
-		showPopover: (text) => send(ShellChannels.popover, text),
 		sendGlassEvent: (event) => send(ShellChannels.glassEvent, event),
 	};
 }

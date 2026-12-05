@@ -38,6 +38,9 @@ namespace
 		return (position - 0.31 * velocity * elapsed) * std::exp(-12.5 * elapsed);
 	}
 
+	// How much further than AppKit's curve the page stretches for the same scroll (AppKit's is 1 point per 20).
+	const double kSoftness = 1.5;
+
 	bool g_enabled = false;
 	bool g_left = false;
 	bool g_right = false;
@@ -186,6 +189,12 @@ namespace rubberband
 			return false;
 		}
 
+		// A spring whose display link stopped (the window hidden meanwhile) is over.
+		if (g_link && CACurrentMediaTime() - g_springStart > 3)
+		{
+			reset();
+		}
+
 		NSEventPhase phase = event.phase;
 		NSEventPhase momentum = event.momentumPhase;
 		if (phase == NSEventPhaseBegan || phase == NSEventPhaseMayBegin)
@@ -197,8 +206,8 @@ namespace rubberband
 			if (g_link)
 			{
 				stopSpring();
-				g_forceX = reboundDeltaForElasticDelta(g_stretchX);
-				g_forceY = reboundDeltaForElasticDelta(g_stretchY);
+				g_forceX = reboundDeltaForElasticDelta(g_stretchX / kSoftness);
+				g_forceY = reboundDeltaForElasticDelta(g_stretchY / kSoftness);
 			}
 		}
 
@@ -267,7 +276,7 @@ namespace rubberband
 			force = 0;
 		}
 
-		stretch = force == 0 ? 0 : std::copysign(std::ceil(std::fabs(elasticDeltaForReboundDelta(force))), force);
+		stretch = force == 0 ? 0 : std::copysign(std::ceil(std::fabs(elasticDeltaForReboundDelta(force)) * kSoftness), force);
 		apply();
 
 		// A fling that reaches the edge bounces: the spring takes over with the fling's speed.

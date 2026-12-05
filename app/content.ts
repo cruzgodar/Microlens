@@ -279,7 +279,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 			message.width > 0 ? "the page's render size" : "browsing");
 	});
 
-	let pinned: PageEdges = { left: true, right: true, top: true, bottom: true, scrollsX: false, background: "rgb(255, 255, 255)" };
+	let pinned: PageEdges = { left: true, right: true, top: true, bottom: true, scrollsX: false, background: "rgb(255, 255, 255)", wheelHandled: false };
 	ipcMain.on(Channels.pinned, (event, message: PinnedMessage) =>
 	{
 		if (event.sender === win.webContents)
