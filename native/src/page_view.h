@@ -4,6 +4,7 @@
 
 #include <IOSurface/IOSurfaceRef.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -13,13 +14,14 @@ namespace pageview
 	// the shell's web view, which gets all mouse events. Returns an error or "".
 	std::string attach(void* nsView);
 
-	// The window's color, under the page and the toolbar (sRGB, 0 to 1).
-	void setBackdrop(double red, double green, double blue);
+	// The window's color, under the page and the toolbar (sRGB, 0 to 1), and the glass's appearance over it: "dark",
+	// "light", or "" to follow the system.
+	void setBackdrop(double red, double green, double blue, const std::string& appearance);
 
 	// Where attach put the layer, for the log.
 	std::string placement();
 
-	// A liquid glass capsule behind the toolbar, in points from the content view's top-left corner.
+	// A liquid glass capsule in the toolbar, in points from the content view's top-left corner.
 	struct Glass
 	{
 		double x;
@@ -28,16 +30,29 @@ namespace pageview
 		double height;
 		double radius;
 		std::string tint; // "" (none), "red" or "accent"
-		bool interactive; // glows when pressed and stretches when dragged, like a glass button (macOS 27)
+		// A glass button: over the shell's web view, glowing when pressed and stretching when dragged (macOS 27). It
+		// shows image (a base64 PNG of the shell's drawing of its content) and sends its mouse events to the handler.
+		bool interactive;
+		bool glow;          // lightens while the mouse is over it
+		std::string image;
+		struct Tip
+		{
+			double x;
+			double y;
+			double width;
+			double height;
+			std::string text;
+		};
+		std::vector<Tip> tips; // tooltips, in points from the glass's top-left corner
 	};
 
 	// Shows these glass shapes, replacing the last ones. False if there's no glass (before macOS 26, or the page
 	// layer couldn't go under the web view).
 	bool setGlass(const std::vector<Glass>& rects);
 
-	// A mouse event in the window (from the event monitor, or the test hook's own events, which skip monitors): passed
-	// to the interactive glass under it, which is under the web view and so never gets events itself.
-	void glassMouse(void* nsEvent);
+	// Mouse events on glass buttons: (index in setGlass's list, "enter" | "move" | "exit" | "down" | "drag" | "up",
+	// window points from the content view's top-left corner).
+	void setGlassHandler(std::function<void(int, const std::string&, double, double)> handler);
 
 	// Debug: writes a PNG of the window, as on screen. Returns an error or "".
 	std::string capture(const std::string& path);
@@ -50,6 +65,13 @@ namespace pageview
 	void show(IOSurfaceRef surface, bool leftEye);
 
 	void setHidden(bool hidden);
+
+	// Moves the page's picture by this much (points; positive is down and right), for rubber-banding. The area it
+	// uncovers shows the overscroll color.
+	void setOverscroll(double x, double y);
+
+	// The color past the page's edges while rubber-banding: its background (sRGB, 0 to 1).
+	void setOverscrollColor(double red, double green, double blue);
 
 	// The window's backing scale factor (2 on Retina), or 1 before attach.
 	double scale();

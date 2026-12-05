@@ -4,6 +4,7 @@
 
 #include "swipe.h"
 #include "page_view.h"
+#include "rubberband.h"
 
 #include <cmath>
 
@@ -130,7 +131,8 @@ namespace swipe
 
 		g_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^NSEvent*(NSEvent* event)
 		{
-			return consider(event) ? nil : event;
+			// Swipes first; a scroll that isn't one may rubber-band.
+			return consider(event) || rubberband::handle((__bridge void*)event) ? nil : event;
 		}];
 	}
 

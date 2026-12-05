@@ -49,24 +49,35 @@ function isExecutable(file: string): boolean
 	}
 }
 
-// Whether a Quest is plugged in over USB (with USB debugging allowed or waiting to be), as adb sees it.
-export async function usbHeadsetPresent(): Promise<boolean>
+// Whether a Quest is plugged in over USB (with USB debugging allowed or waiting to be), as adb sees it, and whether
+// it's on someone's head (its proximity sensor; undefined when adb can't ask).
+export async function usbHeadset(): Promise<{ present: boolean; worn?: boolean }>
 {
 	const adb = findAdb();
 	if (!adb)
 	{
-		return false;
+		return { present: false };
 	}
 
 	try
 	{
 		const { stdout } = await run(adb, ["devices"], { timeout: 3000 });
-		return stdout.split("\n").slice(1).some((line) => /\t(device|unauthorized)\s*$/.test(line));
+		const devices = stdout.split("\n").slice(1).map((line) => line.trim().split(/\s+/)).filter((fields) => fields.length >= 2);
+		const ready = devices.find((fields) => fields[1] === "device");
+		if (!ready)
+		{
+			return { present: devices.some((fields) => fields[1] === "unauthorized") };
+		}
+
+		// The headset's power manager: HEADSET_MOUNTED while worn (else HEADSET_UNMOUNTED, then STANDBY once asleep).
+		const { stdout: power } = await run(adb, ["-s", ready[0], "shell", "dumpsys vrpowermanager | grep -m1 '^State:'"], { timeout: 3000 });
+		const state = /^State:\s*(\S+)/m.exec(power)?.[1];
+		return { present: true, worn: state ? state === "HEADSET_MOUNTED" : undefined };
 	}
 
 	catch
 	{
-		return false;
+		return { present: false };
 	}
 }
 

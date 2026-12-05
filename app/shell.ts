@@ -3,7 +3,7 @@
 import { BrowserWindow, ipcMain, nativeTheme } from "electron";
 import path from "node:path";
 import { log } from "./log";
-import { GlassRect, PageArea, ShellChannels, ShellInputEvent, ShellState, SwipeEvent } from "./shell-protocol";
+import { GlassEvent, GlassRect, PageArea, ShellChannels, ShellInputEvent, ShellState, SwipeEvent } from "./shell-protocol";
 
 export interface ShellHandlers
 {
@@ -32,12 +32,13 @@ export interface Shell
 	sendSwipe(event: SwipeEvent): void;
 	// A note under the headset status (why VR can't start, or what to do to connect).
 	showPopover(text: string): void;
+	sendGlassEvent(event: GlassEvent): void;
 }
 
 // Safari's toolbar colors, as sRGB.
 export function toolbarColor(): [number, number, number]
 {
-	return nativeTheme.shouldUseDarkColors ? [24, 24, 24] : [247, 247, 247];
+	return nativeTheme.shouldUseDarkColors ? [24, 24, 24] : [255, 255, 255];
 }
 
 export function createShellWindow(handlers: ShellHandlers): Shell
@@ -110,5 +111,6 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 		focusUrl: () => send(ShellChannels.focusUrl),
 		sendSwipe: (event) => send(ShellChannels.swipe, event),
 		showPopover: (text) => send(ShellChannels.popover, text),
+		sendGlassEvent: (event) => send(ShellChannels.glassEvent, event),
 	};
 }

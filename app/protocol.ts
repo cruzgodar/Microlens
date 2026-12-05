@@ -26,8 +26,11 @@ export const Channels = {
 	haptic: "tidepool:haptic",
 	// preload -> main: ResizeMessage when the page's render size changes (resolution scale).
 	resize: "tidepool:resize",
-	// preload -> main, sync: returns whether the page may start an immersive session (the headset is ready).
-	canEnterVr: "tidepool:can-enter-vr",
+	// preload -> main, invoke: resolves whether the page may start an immersive session now (main gets the headset
+	// ready first: connected, its session running).
+	prepareVr: "tidepool:prepare-vr",
+	// preload -> main, sync: DialogMessage for the page's alert(), confirm() or prompt(); returns DialogReply.
+	dialog: "tidepool:dialog",
 	// preload -> main: PinnedMessage when the page's horizontal scroll reaches or leaves an edge (for swipes).
 	pinned: "tidepool:pinned",
 } as const;
@@ -38,7 +41,23 @@ export interface PinnedMessage
 	version: number;
 	left: boolean;
 	right: boolean;
+	top: boolean;
+	bottom: boolean;
+	// Whether anything under the mouse (or the document) scrolls sideways.
+	scrollsX: boolean;
+	// The page's background color (CSS), shown past its edges while rubber-banding.
+	background: string;
 }
+
+export interface DialogMessage
+{
+	kind: "alert" | "confirm" | "prompt";
+	text: string;
+	defaultValue?: string;
+}
+
+// confirm(): whether OK; prompt(): the text, or null if cancelled; alert(): nothing.
+export type DialogReply = boolean | string | null;
 
 export interface PortMessage
 {
@@ -128,8 +147,11 @@ export interface MainWorldBridge
 	// Registers the handler for FrameMessage JSON strings (replaces any previous one).
 	onFrame(handler: (json: string) => void): void;
 	haptic(hand: HapticMessage["hand"], intensity: number, durationMs: number): void;
-	// Whether an immersive session may start now; when not, the toolbar says why.
-	canEnterVr(): boolean;
+	// Gets the headset ready for an immersive session and resolves whether it may start; when not, the toolbar says
+	// why.
+	prepareVr(): Promise<boolean>;
+	// The page's alert(), confirm() and prompt(), shown on the browser window (the page's own window is hidden).
+	dialog(message: DialogMessage): DialogReply;
 }
 
 export const bridgeKey = "__tidepool";

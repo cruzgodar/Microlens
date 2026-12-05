@@ -2,16 +2,17 @@
 // the page is in VR), and once it reports the eye size (or says the headset isn't connected yet), renders the page
 // (--url=..., else the last URL, else test-pages/stereo-colors.html) in a hidden offscreen window shown in the browser
 // window's page area. --no-xr skips OpenXR (browser only, for working without the headset).
-import { app, Menu, MenuItemConstructorOptions, nativeTheme, powerSaveBlocker, screen, WebContents } from "electron";
+import { app, dialog, Menu, MenuItemConstructorOptions, nativeTheme, powerSaveBlocker, screen, WebContents } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { BrowseSize, ContentWindow, createContentWindow, SessionInfo, SurfaceInfo } from "./content";
-import { ensureServer, prepareHeadset, usbHeadsetPresent } from "./headset";
+import { ensureServer, prepareHeadset, usbHeadset as usbHeadset_ } from "./headset";
 import { closeStatus, headsetConnected } from "./wivrn-status";
 import { log, logFilePath } from "./log";
 import { createShellWindow, Shell, toolbarColor } from "./shell";
-import type { GlassRect, HeadsetLink, PageArea, ShellState, SwipeEvent } from "./shell-protocol";
+import type { DialogMessage, DialogReply } from "./protocol";
+import type { GlassEvent, GlassRect, HeadsetLink, PageArea, ShellState, SwipeEvent } from "./shell-protocol";
 import { installTestHook, TestEvent } from "./test-hook";
 
 // Pages are local test content or the user's own dev server; the CSP warning is noise in our logs.
@@ -111,8 +112,13 @@ interface Addon
 	setGlass(rects: GlassRect[]): boolean;
 	captureWindow(path: string): string;
 	probeHeadset(): void;
-	setBackdrop(red: number, green: number, blue: number): void;
+	// appearance: "dark" or "light" for the glass over a page's theme color, "" for the system's.
+	setBackdrop(red: number, green: number, blue: number, appearance: string): void;
 	swipeStart(onEvent: (event: SwipeEvent) => void): void;
+	glassEvents(onEvent: (event: GlassEvent) => void): void;
+	setScrollEdges(left: boolean, right: boolean, top: boolean, bottom: boolean): void;
+	setRubberbandEnabled(enabled: boolean): void;
+	setOverscrollColor(red: number, green: number, blue: number): void;
 	setSwipeEdges(back: boolean, forward: boolean): void;
 	testSendEvent(event: TestEvent): string;
 }
@@ -252,9 +258,11 @@ let headsetLink: "starting" | "connected" | "unavailable" = "starting";
 // From WiVRn's server (see wivrn-status.ts): whether the headset is connected, undefined without an answer.
 let wivrnHeadset: boolean | undefined;
 let usbHeadset = false;
+// Whether the headset plugged in over USB is on someone's head (undefined when adb can't tell).
+let headsetWorn: boolean | undefined;
 let startingUp = !noXr;
 // The test hook's stand-in for what WiVRn and adb say (see test-hook.ts).
-let fakeHeadset: "ready" | "present" | "absent" | null = null;
+let fakeHeadset: "ready" | "present" | "absent" | "notWorn" | null = null;
 let connecting = false;
 let glass = false;
 let pageArea: PageArea | undefined;
@@ -321,7 +329,7 @@ function onXrEvent(event: XrEvent): void
 
 			if (pageInXr)
 			{
-				connectHeadset(false);
+				connectHeadset().catch(() => {});
 			}
 		}
 
@@ -355,6 +363,7 @@ function onXrEvent(event: XrEvent): void
 	else if (event.type === "ended")
 	{
 		log(`[xr] headset session ended (${event.message})${pageInXr ? "; asking the page to exit VR" : ""}`);
+		headsetSessionEnded = true;
 		if (pageInXr)
 		{
 			contentWindow?.exitVr();
@@ -401,15 +410,7 @@ function openContent(session: SessionInfo): void
 			addon.setPageXrActive(active);
 			if (active && !noXr)
 			{
-				if (!headsetReady())
-				{
-					connectHeadset(false);
-				}
-
-				else
-				{
-					ensureServer().catch((error: unknown) => log(`checking WiVRn failed: ${String(error)}`));
-				}
+				ensureServer().catch((error: unknown) => log(`checking WiVRn failed: ${String(error)}`));
 			}
 
 			sendState();
@@ -427,18 +428,8 @@ function openContent(session: SessionInfo): void
 			shell?.sendCursor(cursor);
 		},
 		onPinned: updateSwipeEdges,
-		allowVr()
-		{
-			if (noXr || headsetReady())
-			{
-				return true;
-			}
-
-			const link = currentLink();
-			log(`the page asked to enter VR, but the headset is ${link === "absent" ? "not plugged in" : "not connected to WiVRn"}`);
-			shell?.showPopover(link === "absent" ? "Attach a headset first." : "Connect the headset first.");
-			return false;
-		},
+		prepareVr,
+		showDialog,
 	});
 	addon.pageViewSetHidden(false);
 	sendState();
@@ -483,6 +474,12 @@ function currentLink(): HeadsetLink
 		return fakeHeadset;
 	}
 
+	// Plugged in but off someone's head: VR can't start, connected or not.
+	if (usbHeadset && headsetWorn === false)
+	{
+		return "notWorn";
+	}
+
 	if (headsetReady())
 	{
 		return "ready";
@@ -496,51 +493,68 @@ function currentLink(): HeadsetLink
 	return usbHeadset ? "present" : "absent";
 }
 
-// Follows WiVRn's server (each second) and, while the headset isn't connected, whether it's plugged in (every 2 s).
+// Follows WiVRn's server (each second) and, over USB, whether the headset is plugged in and worn (every 2 s). Not while
+// the page is in VR, when nothing here changes what's shown.
 async function watchHeadset(): Promise<void>
 {
 	for (let tick = 0; !quitting; tick++)
 	{
-		const before = currentLink();
-		const wasConnected = wivrnHeadset;
-		wivrnHeadset = await headsetConnected();
-		if (wivrnHeadset !== wasConnected)
+		if (!pageInXr)
 		{
-			log(`WiVRn: headset ${wivrnHeadset === undefined ? "unknown (no answer from WiVRn)" : wivrnHeadset ? "connected" : "not connected"}`);
-			// The OpenXR thread takes the session's eye size from the headset as soon as it's there.
-			if (wivrnHeadset)
+			const before = currentLink();
+			const wasConnected = wivrnHeadset;
+			wivrnHeadset = await headsetConnected();
+			if (wivrnHeadset !== wasConnected)
 			{
-				addon.probeHeadset();
+				log(`WiVRn: headset ${wivrnHeadset === undefined ? "unknown (no answer from WiVRn)" : wivrnHeadset ? "connected" : "not connected"}`);
+				// The OpenXR thread takes the session's eye size from the headset as soon as it's there.
+				if (wivrnHeadset)
+				{
+					addon.probeHeadset();
+				}
 			}
-		}
 
-		if (!wivrnHeadset && tick % 2 === 0)
-		{
-			usbHeadset = await usbHeadsetPresent();
-		}
+			if (tick % 2 === 0)
+			{
+				const wasWorn = usbHeadset ? headsetWorn : undefined;
+				const usb = await usbHeadset_();
+				usbHeadset = usb.present;
+				headsetWorn = usb.worn;
+				if (usbHeadset && headsetWorn !== wasWorn && headsetWorn !== undefined)
+				{
+					log(`headset ${headsetWorn ? "put on" : "not worn"}`);
+				}
+			}
 
-		if (currentLink() !== before)
-		{
-			sendState();
+			if (currentLink() !== before)
+			{
+				sendState();
+			}
 		}
 
 		await new Promise((resolve) => setTimeout(resolve, 1000));
 	}
 }
 
-// Starts WiVRn's server if it isn't running and, over USB, the headset's WiVRn client, then waits for the headset to
-// connect. From the toolbar's Connect Headset button, says what to do if it doesn't (the headset's client only starts
-// while it's worn).
-function connectHeadset(fromButton: boolean): void
+// Starts WiVRn's server if it isn't running and, over USB, the headset's WiVRn client, then waits up to 8 s for the
+// headset to connect. Resolves whether it did. A second call while connecting waits for the same attempt.
+let connectAttempt: Promise<boolean> | undefined;
+
+function connectHeadset(): Promise<boolean>
 {
-	if (noXr || connecting)
+	if (noXr)
 	{
-		return;
+		return Promise.resolve(false);
+	}
+
+	if (connectAttempt)
+	{
+		return connectAttempt;
 	}
 
 	connecting = true;
 	sendState();
-	prepareHeadset()
+	connectAttempt = prepareHeadset()
 		.then(async () =>
 		{
 			addon.probeHeadset();
@@ -549,24 +563,169 @@ function connectHeadset(fromButton: boolean): void
 				wivrnHeadset = await headsetConnected();
 				if (headsetReady())
 				{
-					return;
+					return true;
 				}
 
 				await new Promise((resolve) => setTimeout(resolve, 500));
 			}
 
 			log("the headset didn't connect to WiVRn within 8 s");
-			if (fromButton)
-			{
-				shell?.showPopover("Put the headset on first.");
-			}
+			return false;
 		})
-		.catch((error: unknown) => log(`connecting the headset failed: ${String(error)}`))
+		.catch((error: unknown) =>
+		{
+			log(`connecting the headset failed: ${String(error)}`);
+			return false;
+		})
 		.finally(() =>
 		{
 			connecting = false;
+			connectAttempt = undefined;
 			sendState();
 		});
+	return connectAttempt;
+}
+
+function cannotConnect(): void
+{
+	const options = { type: "warning" as const, message: "Cannot connect to headset.", detail: "Make sure it is plugged in and worn, then try again.", buttons: ["OK"] };
+	const owner = shell?.window;
+	(owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options))
+		.catch((error: unknown) => log(`showing the connection alert failed: ${String(error)}`));
+}
+
+// The headset session's state once it's running (frames are being shown in the headset).
+const runningStates = new Set(["SYNCHRONIZED", "VISIBLE", "FOCUSED"]);
+let headsetSessionEnded = false;
+
+// Starts the headset session for the page and waits up to 10 s for it to run, so the page only enters VR once the
+// headset shows it. Stopped again if it doesn't run, or if the page doesn't then start its own session.
+async function startHeadsetSession(): Promise<boolean>
+{
+	headsetSessionEnded = false;
+	addon.setPageXrActive(true);
+	const deadline = Date.now() + 10000;
+	while (!runningStates.has(headsetState) && !headsetSessionEnded && Date.now() < deadline && !quitting)
+	{
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+
+	if (!runningStates.has(headsetState))
+	{
+		log(`the headset session didn't start (state ${headsetState}${headsetSessionEnded ? ", ended" : ""})`);
+		if (!pageInXr)
+		{
+			addon.setPageXrActive(false);
+		}
+
+		return false;
+	}
+
+	setTimeout(() =>
+	{
+		if (!pageInXr)
+		{
+			log("the page didn't start its WebXR session after the headset's started; stopping the headset session");
+			addon.setPageXrActive(false);
+		}
+	}, 5000);
+	return true;
+}
+
+// Asked as the page requests an immersive session (which waits meanwhile). Whatever stands in the way is handled
+// here, so the page either enters VR with the headset already showing it or hears nothing back: it's told to attach
+// or put on the headset, connected if it can be, and the headset session started. On false the page's request is left
+// pending, so it never sees a failure.
+let preparingVr: Promise<boolean> | undefined;
+
+function prepareVr(): Promise<boolean>
+{
+	if (!preparingVr)
+	{
+		preparingVr = prepareVrOnce().finally(() =>
+		{
+			preparingVr = undefined;
+		});
+	}
+
+	return preparingVr;
+}
+
+async function prepareVrOnce(): Promise<boolean>
+{
+	if (noXr || fakeHeadset === "ready")
+	{
+		return true;
+	}
+
+	const link = currentLink();
+	if (link === "absent" || link === "notWorn")
+	{
+		log(`the page asked to enter VR, but the headset is ${link === "absent" ? "not plugged in" : "not worn"}`);
+		shell?.showPopover(link === "absent" ? "Attach a headset first." : "Put the headset on first.");
+		return false;
+	}
+
+	if (fakeHeadset)
+	{
+		return false;
+	}
+
+	if (!headsetReady())
+	{
+		log("the page asked to enter VR; connecting the headset first");
+		if (!await connectHeadset())
+		{
+			cannotConnect();
+			return false;
+		}
+	}
+
+	if (!await startHeadsetSession())
+	{
+		cannotConnect();
+		return false;
+	}
+
+	return true;
+}
+
+// The page's alert(), confirm() and prompt(), as sheets on the browser window. There's no text field for prompt(), so
+// it gets its default value (OK) or null (Cancel).
+async function showDialog(message: DialogMessage, url: string): Promise<DialogReply>
+{
+	let site = "This page";
+	try
+	{
+		site = new URL(url).host || site;
+	}
+
+	catch
+	{
+		// keep "This page"
+	}
+
+	log(`the page's ${message.kind}(): ${message.text.slice(0, 200)}`);
+	const owner = shell?.window;
+	const options = {
+		message: `${site} says`,
+		detail: message.text,
+		buttons: message.kind === "alert" ? ["OK"] : ["OK", "Cancel"],
+		defaultId: 0,
+		cancelId: message.kind === "alert" ? 0 : 1,
+	};
+	const { response: choice } = await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
+	if (message.kind === "confirm")
+	{
+		return choice === 0;
+	}
+
+	if (message.kind === "prompt")
+	{
+		return choice === 0 ? message.defaultValue ?? "" : null;
+	}
+
+	return null;
 }
 
 // --- browser window ---
@@ -586,21 +745,73 @@ function shellState(): ShellState
 		glass,
 		recentUrls: saved.recentUrls ?? [],
 		favicon: contentWindow?.favicon() ?? "",
+		theme: pageTheme(),
 	};
+}
+
+// The page's theme-color as the toolbar's color, if it has one (not while the window mirrors VR).
+function pageTheme(): { color: string; dark: boolean } | null
+{
+	const match = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(contentWindow?.themeColor() ?? "");
+	if (!match || pageInXr)
+	{
+		return null;
+	}
+
+	const hex = match[1].length === 3 ? match[1].split("").map((c) => c + c).join("") : match[1];
+	const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+	// Perceived lightness, as Safari decides whether the toolbar's text goes light.
+	return { color: `#${hex.toLowerCase()}`, dark: (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.6 };
+}
+
+// The window's color under the page and toolbar: the page's theme color, else Safari's toolbar color.
+let lastBackdrop = "";
+
+function updateBackdrop(): void
+{
+	const theme = pageTheme();
+	const color = theme ? [1, 3, 5].map((i) => parseInt(theme.color.slice(i, i + 2), 16)) as [number, number, number] : toolbarColor();
+	const appearance = theme ? (theme.dark ? "dark" : "light") : "";
+	const key = `${color.join(",")}|${appearance}`;
+	if (key !== lastBackdrop)
+	{
+		lastBackdrop = key;
+		addon.setBackdrop(...color, appearance);
+	}
 }
 
 function sendState(): void
 {
+	updateBackdrop();
 	shell?.sendState(shellState());
 	updateSwipeEdges();
 }
 
 // Two-finger swipes go back or forward while the page is shown in the window and scrolled to that edge.
+// Where two-finger swipes may go back or forward, and where scrolling further rubber-bands: sideways only where the page
+// scrolls sideways and a swipe wouldn't go back or forward instead.
+let lastOverscrollColor = "";
+
 function updateSwipeEdges(): void
 {
 	const page = pageInXr ? undefined : contentWindow;
 	const pinned = page?.pinned();
-	addon.setSwipeEdges(Boolean(pinned?.left && page?.canGoBack()), Boolean(pinned?.right && page?.canGoForward()));
+	const back = Boolean(pinned?.left && page?.canGoBack());
+	const forward = Boolean(pinned?.right && page?.canGoForward());
+	addon.setSwipeEdges(back, forward);
+	addon.setRubberbandEnabled(Boolean(page));
+	if (!pinned)
+	{
+		return;
+	}
+
+	addon.setScrollEdges(pinned.scrollsX && pinned.left && !back, pinned.scrollsX && pinned.right && !forward, pinned.top, pinned.bottom);
+	if (pinned.background !== lastOverscrollColor)
+	{
+		lastOverscrollColor = pinned.background;
+		const [r, g, b] = (pinned.background.match(/[\d.]+/g) ?? ["255", "255", "255"]).map(Number);
+		addon.setOverscrollColor(r, g, b);
+	}
 }
 
 function navigate(input: string): void
@@ -650,7 +861,18 @@ function openShell(): void
 		{
 			contentWindow?.exitVr();
 		},
-		connectHeadset: () => connectHeadset(true),
+		connectHeadset()
+		{
+			connectHeadset()
+				.then((connected) =>
+				{
+					if (!connected)
+					{
+						cannotConnect();
+					}
+				})
+				.catch(() => {});
+		},
 		glass(rects)
 		{
 			addon.setGlass(rects);
@@ -674,8 +896,8 @@ function openShell(): void
 
 	addon.pageViewAttach(shell.window.getNativeWindowHandle());
 	addon.pageViewSetHidden(true);
-	addon.setBackdrop(...toolbarColor());
-	nativeTheme.on("updated", () => addon.setBackdrop(...toolbarColor()));
+	updateBackdrop();
+	nativeTheme.on("updated", updateBackdrop);
 	glass = addon.setGlass([]);
 	log(`page view attached ${addon.pageViewPlacement()}, backing scale ${addon.pageViewScale()}, liquid glass ${glass ? "on" : "unavailable"}`);
 	if (process.env.TIDEPOOL_CAPTURE)
@@ -695,6 +917,7 @@ function openShell(): void
 		}, 2000);
 	}
 
+	addon.glassEvents((event) => shell?.sendGlassEvent(event));
 	addon.swipeStart((event) =>
 	{
 		if (event.type === "begin" || event.type === "cancel")

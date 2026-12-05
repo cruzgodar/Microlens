@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import <ImageIO/ImageIO.h>
 
 #include "page_view.h"
 
@@ -28,19 +29,146 @@
 
 @end
 
+// Holds the interactive glass buttons over the shell's web view: only the buttons themselves take events.
+@interface TPButtonLayer : NSView
+@end
+
+@implementation TPButtonLayer
+
+- (NSView*)hitTest:(NSPoint)point
+{
+	NSView* hit = [super hitTest:point];
+	return hit == self ? nil : hit;
+}
+
+- (BOOL)isFlipped
+{
+	return YES;
+}
+
+@end
+
+// The content of an interactive glass button: the shell's drawing of its icons or label (so they move as the glass
+// stretches), and its mouse events, which go to the shell to act on.
+@interface TPGlassContent : NSView
+@property (nonatomic) NSInteger index;
+@property (nonatomic) BOOL glow;
+@property (nonatomic, copy) NSString* imageData;
+@property (nonatomic, strong) NSTrackingArea* tracking;
+@end
+
+static std::function<void(int, const std::string&, double, double)> g_glassHandler;
+
+@implementation TPGlassContent
+
+- (BOOL)isFlipped
+{
+	return YES;
+}
+
+- (BOOL)acceptsFirstMouse:(NSEvent*)event
+{
+	return YES;
+}
+
+- (BOOL)mouseDownCanMoveWindow
+{
+	return NO;
+}
+
+- (void)updateTrackingAreas
+{
+	if (self.tracking)
+	{
+		[self removeTrackingArea:self.tracking];
+	}
+
+	self.tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+		options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
+		owner:self userInfo:nil];
+	[self addTrackingArea:self.tracking];
+	[super updateTrackingAreas];
+}
+
+- (void)report:(NSString*)type event:(NSEvent*)event
+{
+	NSView* content = self.window.contentView;
+	if (!g_glassHandler || !content)
+	{
+		return;
+	}
+
+	NSPoint p = [content convertPoint:event.locationInWindow fromView:nil];
+	double y = content.isFlipped ? p.y : NSHeight(content.bounds) - p.y;
+	g_glassHandler((int)self.index, type.UTF8String, p.x, y);
+}
+
+// The glass's hover highlight (private; macOS 27): 1 lightens it.
+- (void)setHighlighted:(BOOL)highlighted
+{
+	NSView* glass = self.superview;
+	while (glass && ![glass isKindOfClass:NSClassFromString(@"NSGlassEffectView")])
+	{
+		glass = glass.superview;
+	}
+
+	SEL selector = sel_getUid("set_interactionState:");
+	if (glass && [glass respondsToSelector:selector])
+	{
+		((void (*)(id, SEL, long))objc_msgSend)(glass, selector, highlighted ? 1 : 0);
+	}
+}
+
+- (void)mouseEntered:(NSEvent*)event
+{
+	[[NSCursor arrowCursor] set];
+	if (self.glow)
+	{
+		[self setHighlighted:YES];
+	}
+
+	[self report:@"enter" event:event];
+}
+
+- (void)mouseMoved:(NSEvent*)event
+{
+	[self report:@"move" event:event];
+}
+
+- (void)mouseExited:(NSEvent*)event
+{
+	[self setHighlighted:NO];
+	[self report:@"exit" event:event];
+}
+
+- (void)mouseDown:(NSEvent*)event
+{
+	[self report:@"down" event:event];
+}
+
+- (void)mouseDragged:(NSEvent*)event
+{
+	[self report:@"drag" event:event];
+}
+
+- (void)mouseUp:(NSEvent*)event
+{
+	[self report:@"up" event:event];
+}
+
+@end
+
 namespace
 {
 	const int poolSize = 3;
 
 	TPPageView* g_view = nil;
 	TPPageView* g_glassLayer = nil; // holds the toolbar's glass capsules, between the page and the web view
+	TPButtonLayer* g_buttonLayer = nil; // holds the interactive glass (buttons), over the web view
 	TPPageView* g_backdrop = nil;   // the window's solid color, under the page
-	NSMutableArray<NSView*>* g_glass = nil;
+	NSMutableArray<NSView*>* g_glass = nil;   // plain glass, under the web view
+	NSMutableArray<NSView*>* g_buttons = nil; // interactive glass, over it
 	std::string g_placement;
-	std::vector<bool> g_glassInteractive;
-	NSView* g_pressedGlass = nil; // the interactive glass the mouse went down in
-	NSPoint g_pressPoint;
-	id g_mouseMonitor = nil;
 	CALayer* g_content = nil;
 	id<MTLDevice> g_device = nil;
 	id<MTLCommandQueue> g_queue = nil;
@@ -173,6 +301,9 @@ namespace pageview
 		g_glassLayer = [[TPPageView alloc] initWithFrame:parent.bounds];
 		g_glassLayer.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 		g_glass = [NSMutableArray array];
+		g_buttons = [NSMutableArray array];
+		g_buttonLayer = [[TPButtonLayer alloc] initWithFrame:parent.bounds];
+		g_buttonLayer.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 
 		// Under the shell's web view (transparent where the page and the glass show through), so the toolbar's own
 		// popups draw over the page. Over everything if the web view can't be found.
@@ -204,6 +335,9 @@ namespace pageview
 			[parent addSubview:g_view positioned:NSWindowBelow relativeTo:web];
 			[parent addSubview:g_glassLayer positioned:NSWindowBelow relativeTo:web];
 			[parent addSubview:g_backdrop positioned:NSWindowBelow relativeTo:g_view];
+			// Glass buttons take their own events: AppKit's gesture recognizer inside the glass only sees events for
+			// views it's hit-tested to.
+			[parent addSubview:g_buttonLayer positioned:NSWindowAbove relativeTo:nil];
 		}
 
 		else
@@ -211,21 +345,12 @@ namespace pageview
 			[parent addSubview:g_view positioned:NSWindowAbove relativeTo:nil];
 		}
 
-		if (!g_mouseMonitor)
-		{
-			g_mouseMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp handler:^NSEvent*(NSEvent* event)
-			{
-				glassMouse((__bridge void*)event);
-				return event;
-			}];
-		}
-
 		g_placement = std::string(web ? "under the web view (" : "over the window, no web view found (") + [[names componentsJoinedByString:@", "] UTF8String] + ")";
 
 		return "";
 	}
 
-	void setBackdrop(double red, double green, double blue)
+	void setBackdrop(double red, double green, double blue, const std::string& appearance)
 	{
 		if (g_backdrop)
 		{
@@ -233,11 +358,63 @@ namespace pageview
 			g_backdrop.layer.backgroundColor = color;
 			CGColorRelease(color);
 		}
+
+		NSAppearance* look = appearance == "dark" ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua] : appearance == "light" ? [NSAppearance appearanceNamed:NSAppearanceNameAqua] : nil;
+		g_glassLayer.appearance = look;
+		g_buttonLayer.appearance = look;
 	}
 
 	std::string placement()
 	{
 		return g_placement;
+	}
+
+	// Grows or shrinks a pool of glass views in a container to count.
+	void sizePool(NSMutableArray<NSView*>* pool, NSView* container, size_t count, bool buttons)
+	{
+		if (@available(macOS 26.0, *))
+		{
+			while (pool.count > count)
+			{
+				[pool.lastObject removeFromSuperview];
+				[pool removeLastObject];
+			}
+
+			while (pool.count < count)
+			{
+				NSGlassEffectView* glass = [[NSGlassEffectView alloc] initWithFrame:NSZeroRect];
+				if (buttons)
+				{
+					TPGlassContent* content = [[TPGlassContent alloc] initWithFrame:NSZeroRect];
+					content.wantsLayer = YES;
+					content.layer.contentsGravity = kCAGravityResize;
+					content.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+					glass.contentView = content;
+				}
+
+				[container addSubview:glass];
+				[pool addObject:glass];
+			}
+		}
+	}
+
+	CGImageRef decodeImage(NSString* base64)
+	{
+		NSData* data = [[NSData alloc] initWithBase64EncodedString:base64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
+		if (!data)
+		{
+			return nullptr;
+		}
+
+		CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, nullptr);
+		if (!source)
+		{
+			return nullptr;
+		}
+
+		CGImageRef image = CGImageSourceCreateImageAtIndex(source, 0, nullptr);
+		CFRelease(source);
+		return image;
 	}
 
 	bool setGlass(const std::vector<Glass>& rects)
@@ -249,23 +426,16 @@ namespace pageview
 				return false;
 			}
 
-			while (g_glass.count > rects.size())
-			{
-				[g_glass.lastObject removeFromSuperview];
-				[g_glass removeLastObject];
-			}
+			size_t buttonCount = std::count_if(rects.begin(), rects.end(), [](const Glass& r) { return r.interactive; });
+			sizePool(g_glass, g_glassLayer, rects.size() - buttonCount, false);
+			sizePool(g_buttons, g_buttonLayer, buttonCount, true);
 
-			while (g_glass.count < rects.size())
-			{
-				NSGlassEffectView* glass = [[NSGlassEffectView alloc] initWithFrame:NSZeroRect];
-				[g_glassLayer addSubview:glass];
-				[g_glass addObject:glass];
-			}
-
+			size_t plain = 0;
+			size_t button = 0;
 			for (size_t i = 0; i < rects.size(); i++)
 			{
 				const Glass& r = rects[i];
-				NSGlassEffectView* glass = (NSGlassEffectView*)g_glass[i];
+				NSGlassEffectView* glass = (NSGlassEffectView*)(r.interactive ? g_buttons[button++] : g_glass[plain++]);
 				glass.frame = NSMakeRect(r.x, r.y, r.width, r.height);
 				glass.cornerRadius = r.radius;
 				glass.tintColor = r.tint == "red" ? [NSColor systemRedColor] : r.tint == "accent" ? [NSColor controlAccentColor] : nil;
@@ -273,12 +443,34 @@ namespace pageview
 				{
 					glass.effectIsInteractive = r.interactive;
 				}
-			}
 
-			g_glassInteractive.clear();
-			for (const Glass& r : rects)
-			{
-				g_glassInteractive.push_back(r.interactive);
+				if (!r.interactive)
+				{
+					continue;
+				}
+
+				TPGlassContent* content = (TPGlassContent*)glass.contentView;
+				content.frame = glass.bounds;
+				content.index = (NSInteger)i;
+				content.glow = r.glow;
+				NSString* image = [NSString stringWithUTF8String:r.image.c_str()];
+				if (![image isEqualToString:content.imageData ?: @""])
+				{
+					content.imageData = image;
+					CGImageRef decoded = image.length ? decodeImage(image) : nullptr;
+					content.layer.contents = (__bridge id)decoded;
+					if (decoded)
+					{
+						CGImageRelease(decoded);
+					}
+				}
+
+				content.layer.contentsScale = glass.window.backingScaleFactor ?: 2;
+				[content removeAllToolTips];
+				for (const Glass::Tip& tip : r.tips)
+				{
+					[content addToolTipRect:NSMakeRect(tip.x, tip.y, tip.width, tip.height) owner:[NSString stringWithUTF8String:tip.text.c_str()] userData:nullptr];
+				}
 			}
 
 			return true;
@@ -287,65 +479,9 @@ namespace pageview
 		return false;
 	}
 
-	// The state AppKit's own gesture recognizer gives an interactive glass view while it's pressed (private, macOS 27):
-	// pressed, where in the glass, and how far it's been dragged. The glass glows while pressed and stretches when dragged.
-	struct FlexGestureState
+	void setGlassHandler(std::function<void(int, const std::string&, double, double)> handler)
 	{
-		bool active;
-		CGPoint location;
-		CGSize translation;
-		uint64_t reserved;
-	};
-
-	void setFlexState(NSView* glass, const FlexGestureState& state)
-	{
-		SEL selector = sel_getUid("set_flexInteractionDirectGestureState:");
-		if ([glass respondsToSelector:selector])
-		{
-			((void (*)(id, SEL, FlexGestureState))objc_msgSend)(glass, selector, state);
-		}
-	}
-
-	void glassMouse(void* nsEvent)
-	{
-		NSEvent* event = (__bridge NSEvent*)nsEvent;
-		if (!g_glassLayer || event.window != g_glassLayer.window)
-		{
-			return;
-		}
-
-		NSEventType type = event.type;
-		if (type == NSEventTypeLeftMouseDown)
-		{
-			g_pressedGlass = nil;
-			NSPoint point = [g_glassLayer convertPoint:event.locationInWindow fromView:nil];
-			for (NSUInteger i = 0; i < g_glass.count && i < g_glassInteractive.size(); i++)
-			{
-				if (g_glassInteractive[i] && NSPointInRect(point, g_glass[i].frame))
-				{
-					g_pressedGlass = g_glass[i];
-				}
-			}
-		}
-
-		if (!g_pressedGlass)
-		{
-			return;
-		}
-
-		NSPoint location = [g_pressedGlass convertPoint:event.locationInWindow fromView:nil];
-		if (type == NSEventTypeLeftMouseDown)
-		{
-			g_pressPoint = location;
-		}
-
-		bool active = type != NSEventTypeLeftMouseUp;
-		setFlexState(g_pressedGlass, { active, location, CGSizeMake(location.x - g_pressPoint.x, location.y - g_pressPoint.y), 0 });
-
-		if (type == NSEventTypeLeftMouseUp)
-		{
-			g_pressedGlass = nil;
-		}
+		g_glassHandler = std::move(handler);
 	}
 
 	std::string capture(const std::string& path)
@@ -370,6 +506,35 @@ namespace pageview
 		CGImageRelease(image);
 		NSData* png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 		return [png writeToFile:[NSString stringWithUTF8String:path.c_str()] atomically:YES] ? "" : "write failed";
+	}
+
+	void setOverscroll(double x, double y)
+	{
+		if (!g_view)
+		{
+			return;
+		}
+
+		[CATransaction begin];
+		[CATransaction setDisableActions:YES];
+		// In the root layer's geometry, which AppKit flips to match the view (y down).
+		g_view.layer.sublayerTransform = x == 0 && y == 0 ? CATransform3DIdentity : CATransform3DMakeTranslation(x, g_view.layer.geometryFlipped ? y : -y, 0);
+		[CATransaction commit];
+	}
+
+	void setOverscrollColor(double red, double green, double blue)
+	{
+		if (!g_view)
+		{
+			return;
+		}
+
+		CGColorRef color = CGColorCreateSRGB(red, green, blue, 1);
+		[CATransaction begin];
+		[CATransaction setDisableActions:YES];
+		g_view.layer.backgroundColor = color;
+		[CATransaction commit];
+		CGColorRelease(color);
 	}
 
 	void setFrame(double x, double y, double width, double height)
@@ -505,6 +670,9 @@ namespace pageview
 	{
 		[g_view removeFromSuperview];
 		[g_glassLayer removeFromSuperview];
+		[g_buttonLayer removeFromSuperview];
+		g_buttonLayer = nil;
+		g_buttons = nil;
 		[g_backdrop removeFromSuperview];
 		g_view = nil;
 		g_backdrop = nil;

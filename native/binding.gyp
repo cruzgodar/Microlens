@@ -12,6 +12,7 @@
 				"src/surface_blit.mm",
 				"src/page_view.mm",
 				"src/swipe.mm",
+				"src/rubberband.mm",
 				"src/test_input.mm"
 			],
 			"include_dirs": [

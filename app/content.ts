@@ -3,7 +3,7 @@
 import { BrowserWindow, ipcMain, MessageChannelMain, MessagePortMain, OffscreenSharedTexture } from "electron";
 import path from "node:path";
 import { log } from "./log";
-import { Channels, HapticMessage, PinnedMessage, PortMessage, PROTOCOL_VERSION, ResizeMessage, SessionInfo, SessionInfoReply, XrStateMessage } from "./protocol";
+import { Channels, DialogMessage, DialogReply, HapticMessage, PinnedMessage, PortMessage, PROTOCOL_VERSION, ResizeMessage, SessionInfo, SessionInfoReply, XrStateMessage } from "./protocol";
 import type { ShellInputEvent } from "./shell-protocol";
 
 export type { SessionInfo } from "./protocol";
@@ -135,6 +135,8 @@ function logFirstMessage(channel: string): void
 	}
 }
 
+export type PageEdges = Omit<PinnedMessage, "version">;
+
 export interface ContentOptions
 {
 	url: string;
@@ -150,10 +152,12 @@ export interface ContentOptions
 	// The page at this URL couldn't be loaded (not counting loads cut short by another).
 	onLoadFailed(url: string): void;
 	onCursor(cursor: string): void;
-	// The page's horizontal scroll reached or left an edge (see pinned()).
+	// The page reported its scroll edges (see pinned()): each frame it scrolls.
 	onPinned(): void;
-	// Whether the page may start an immersive session now (asked as it requests one).
-	allowVr(): boolean;
+	// Gets the headset ready as the page requests an immersive session; resolves whether the page may start it.
+	prepareVr(): Promise<boolean>;
+	// Shows the page's alert(), confirm() or prompt() for the page at this URL (the page waits for the reply).
+	showDialog(message: DialogMessage, url: string): Promise<DialogReply>;
 }
 
 export interface ContentWindow
@@ -171,6 +175,8 @@ export interface ContentWindow
 	historyKey(back: boolean): void;
 	// The page's icon URL, or "".
 	favicon(): string;
+	// The page's theme-color ("#rrggbb"), or "".
+	themeColor(): string;
 	// The browser window's page area changed size or moved to a display with another scale factor.
 	setBrowseSize(size: BrowseSize): void;
 	// Clicks the page's Enter VR control (a few attempts while the page finishes loading).
@@ -183,13 +189,13 @@ export interface ContentWindow
 	loading(): boolean;
 	canGoBack(): boolean;
 	canGoForward(): boolean;
-	// Whether the page, where the mouse is, is scrolled all the way left and right.
-	pinned(): { left: boolean; right: boolean };
+	// Which edges the page, where the mouse is, is scrolled to, whether it scrolls sideways, and its background.
+	pinned(): PageEdges;
 }
 
 export function createContentWindow(options: ContentOptions): ContentWindow
 {
-	const { url, session, sink, renderScale, onXrState, onNavigationState, onLoadFailed, onCursor, onPinned, allowVr } = options;
+	const { url, session, sink, renderScale, onXrState, onNavigationState, onLoadFailed, onCursor, onPinned, prepareVr, showDialog } = options;
 	let { autoEnter, browse } = options;
 	const width = browse.width;
 	const height = browse.height;
@@ -235,9 +241,22 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		event.returnValue = reply;
 	});
 
-	ipcMain.on(Channels.canEnterVr, (event) =>
+	ipcMain.removeHandler(Channels.prepareVr);
+	ipcMain.handle(Channels.prepareVr, () => prepareVr());
+
+	// The page waits on the sync message until returnValue is set, which can be later, so main isn't blocked meanwhile.
+	ipcMain.on(Channels.dialog, (event, message: DialogMessage) =>
 	{
-		event.returnValue = allowVr();
+		showDialog(message, win.webContents.getURL())
+			.then((reply) =>
+			{
+				event.returnValue = reply;
+			})
+			.catch((error: unknown) =>
+			{
+				log(`showing the page's ${message.kind}() failed: ${String(error)}`);
+				event.returnValue = null;
+			});
 	});
 
 	ipcMain.on(Channels.xrState, (_event, message: XrStateMessage) =>
@@ -260,12 +279,13 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 			message.width > 0 ? "the page's render size" : "browsing");
 	});
 
-	let pinned = { left: true, right: true };
+	let pinned: PageEdges = { left: true, right: true, top: true, bottom: true, scrollsX: false, background: "rgb(255, 255, 255)" };
 	ipcMain.on(Channels.pinned, (event, message: PinnedMessage) =>
 	{
 		if (event.sender === win.webContents)
 		{
-			pinned = { left: message.left, right: message.right };
+			const { version: _version, ...edges } = message;
+			pinned = edges;
 			onPinned();
 		}
 	});
@@ -554,6 +574,13 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 			.catch((error: unknown) => log(`looking for the favicon failed: ${String(error)}`));
 	}
 
+	let themeColor = "";
+	win.webContents.on("did-change-theme-color", (_event, color) =>
+	{
+		themeColor = color ?? "";
+		onNavigationState();
+	});
+
 	win.webContents.on("page-favicon-updated", (_event, favicons) =>
 	{
 		favicon = favicons[0] ?? "";
@@ -757,6 +784,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 			}).catch((error: unknown) => log(`⌘${back ? "←" : "→"} failed: ${String(error)}`));
 		},
 		favicon: () => favicon,
+		themeColor: () => themeColor,
 		setBrowseSize(size: BrowseSize)
 		{
 			if (size.scale !== browse.scale)

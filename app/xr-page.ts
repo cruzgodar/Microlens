@@ -391,6 +391,18 @@ function onSessionEnded(detail: string): void
 }
 
 // Log what the page asks for, and notice when a session starts.
+// The page's own window is hidden (it renders offscreen), so its dialogs are shown on the browser window instead.
+window.alert = (text?: unknown) =>
+{
+	bridge.dialog({ kind: "alert", text: text === undefined ? "" : String(text) });
+};
+window.confirm = (text?: unknown) => bridge.dialog({ kind: "confirm", text: text === undefined ? "" : String(text) }) === true;
+window.prompt = (text?: unknown, defaultValue?: unknown) =>
+{
+	const reply = bridge.dialog({ kind: "prompt", text: text === undefined ? "" : String(text), defaultValue: defaultValue === undefined ? "" : String(defaultValue) });
+	return typeof reply === "string" ? reply : null;
+};
+
 const xr = navigator.xr!;
 const isSessionSupported = xr.isSessionSupported.bind(xr);
 xr.isSessionSupported = async (mode: XRSessionMode) =>
@@ -404,10 +416,11 @@ const requestSession = xr.requestSession.bind(xr);
 xr.requestSession = async (mode: XRSessionMode, init?: XRSessionInit) =>
 {
 	log(`requestSession(${mode}, ${JSON.stringify(init ?? {})})`);
-	if (mode !== "inline" && !bridge.canEnterVr())
+	// Left pending when VR can't start: the toolbar says why, and the page never hears of a failure.
+	if (mode !== "inline" && !await bridge.prepareVr())
 	{
-		log(`requestSession(${mode}) refused: the headset isn't ready`);
-		throw new DOMException("Connect a headset before entering VR.", "NotAllowedError");
+		log(`requestSession(${mode}) held: the headset isn't ready`);
+		return new Promise<XRSession>(() => {});
 	}
 
 	try

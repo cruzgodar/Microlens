@@ -17,6 +17,7 @@ const progress = $<HTMLDivElement>("progress");
 const back = $<HTMLButtonElement>("back");
 const forward = $<HTMLButtonElement>("forward");
 const status = $<HTMLButtonElement>("status");
+const statusLabel = $<HTMLSpanElement>("status-label");
 const page = $<HTMLDivElement>("page");
 const placeholder = $<HTMLDivElement>("placeholder");
 const exitVr = $<HTMLButtonElement>("exit-vr");
@@ -439,31 +440,63 @@ shell.onFocusUrl(() =>
 	urlInput.select();
 });
 
-// Two-finger swipes (tracked natively): the arrow follows the gesture in from the edge, and turns blue once it goes.
-shell.onSwipe((event) =>
+// Two-finger swipes (tracked natively): a gray arrow follows the gesture in from the edge at half opacity, and turns
+// solid once letting go would go back or forward. Let go, it fades out if it went, or slides back out if not.
+// AppKit goes back or forward from about 0.3 of a swipe, so the arrow is all the way in by then.
+const swipeThreshold = 0.3;
+let swipeEnding = false;
+let swipeTimer = 0;
+
+function endSwipe(className: "leaving" | "returning"): void
 {
-	if (event.type === "done")
+	swipeEnding = true;
+	swipeArrow.classList.add(className);
+	if (className === "leaving")
 	{
-		swipeArrow.hidden = true;
-		return;
+		swipeArrow.style.opacity = "0";
 	}
 
+	else
+	{
+		swipeArrow.style.transform = "translateX(0)";
+	}
+
+	clearTimeout(swipeTimer);
+	swipeTimer = window.setTimeout(() =>
+	{
+		swipeArrow.hidden = true;
+		swipeArrow.classList.remove("leaving", "returning");
+	}, 200);
+}
+
+shell.onSwipe((event) =>
+{
 	if (event.type === "begin")
 	{
-		swipeArrow.classList.remove("ready");
+		clearTimeout(swipeTimer);
+		swipeEnding = false;
+		swipeArrow.classList.remove("leaving", "returning", "ready");
 		swipeArrow.classList.toggle("forward", !event.back);
 		swipeArrow.hidden = false;
 	}
 
-	else if (event.type === "commit")
+	// After letting go AppKit springs the amount to 1 or 0; the arrow animates on its own instead.
+	if (swipeEnding || event.type === "done")
 	{
-		swipeArrow.classList.add("ready");
+		return;
 	}
 
-	// AppKit goes back or forward from about 0.3 of a swipe, so the arrow is all the way in by then.
-	const shown = Math.min(1, event.progress / 0.3);
+	if (event.type === "commit" || event.type === "cancel")
+	{
+		endSwipe(event.type === "commit" ? "leaving" : "returning");
+		return;
+	}
+
+	const shown = Math.min(1, event.progress / swipeThreshold);
+	const ready = event.progress >= swipeThreshold;
 	swipeArrow.style.transform = `translateX(${(event.back ? 1 : -1) * shown * 76}px)`;
-	swipeArrow.style.opacity = String(Math.min(1, shown * 3));
+	swipeArrow.style.opacity = ready ? "1" : "0.5";
+	swipeArrow.classList.toggle("ready", ready);
 });
 
 const statusLabels: Record<ShellState["link"], string> = {
@@ -472,6 +505,7 @@ const statusLabels: Record<ShellState["link"], string> = {
 	connecting: "Connecting…",
 	ready: "Headset Ready",
 	present: "Connect Headset",
+	notWorn: "Headset Not Worn",
 	absent: "No Headset Present",
 };
 
@@ -481,6 +515,7 @@ const statusTitles: Record<ShellState["link"], string> = {
 	connecting: "Starting WiVRn and the headset's WiVRn client",
 	ready: "The headset is connected to WiVRn",
 	present: "Start WiVRn and the headset's WiVRn client",
+	notWorn: "Put the headset on to use it",
 	absent: "Plug the headset in over USB, or connect it to WiVRn over Wi-Fi",
 };
 
@@ -515,7 +550,7 @@ shell.onState((state: ShellState) =>
 	}
 
 	link = state.link;
-	status.textContent = statusLabels[state.link];
+	statusLabel.textContent = statusLabels[state.link];
 	// A glass button while it can connect the headset (or is connecting it); plain text otherwise.
 	const button = state.link === "present" || state.link === "connecting";
 	status.className = `${state.link}${button ? " capsule" : ""}${state.link === "present" ? " interactive" : ""}`;
@@ -528,6 +563,8 @@ shell.onState((state: ShellState) =>
 	status.hidden = state.pageInXr;
 
 	document.body.classList.toggle("glass", state.glass);
+	document.body.classList.toggle("theme-dark", state.theme?.dark === true);
+	document.body.classList.toggle("theme-light", state.theme?.dark === false);
 	syncGlass();
 	placePopover();
 });
@@ -537,9 +574,13 @@ shell.onCursor((cursor) =>
 	page.style.cursor = cursor;
 });
 
-// The native glass behind each visible capsule, sent whenever the layout changes.
+// The native glass for each visible capsule, sent whenever the layout changes. Interactive capsules are native glass
+// buttons over the toolbar, showing a picture of their content drawn here.
 let lastGlass = "";
 let glassQueued = false;
+let glassGeneration = 0;
+// The capsules of the last list sent, by index (glass button events name them by index).
+let glassCapsules: HTMLElement[] = [];
 
 function syncGlass(): void
 {
@@ -552,27 +593,275 @@ function syncGlass(): void
 	requestAnimationFrame(() =>
 	{
 		glassQueued = false;
-		const rects: GlassRect[] = [];
-		for (const capsule of document.querySelectorAll<HTMLElement>(".capsule"))
-		{
-			const r = capsule.getBoundingClientRect();
-			if (!capsule.hidden && r.width > 0)
-			{
-				rects.push({ x: r.left, y: r.top, width: r.width, height: r.height, radius: r.height / 2, tint: capsule === exitVr ? "red" : "", interactive: capsule.classList.contains("interactive") });
-			}
-		}
-
-		const json = JSON.stringify(rects);
-		if (json !== lastGlass)
-		{
-			lastGlass = json;
-			shell.glass(rects);
-		}
+		sendGlass().catch((error: unknown) => console.error(`[tidepool] drawing the glass buttons failed: ${String(error)}`));
 	});
 }
 
+async function sendGlass(): Promise<void>
+{
+	const generation = ++glassGeneration;
+	const glassOn = document.body.classList.contains("glass");
+	const capsules: HTMLElement[] = [];
+	const rects: GlassRect[] = [];
+	for (const capsule of document.querySelectorAll<HTMLElement>(".capsule"))
+	{
+		const r = capsule.getBoundingClientRect();
+		if (capsule.hidden || r.width <= 0)
+		{
+			continue;
+		}
+
+		const rect: GlassRect = { x: r.left, y: r.top, width: r.width, height: r.height, radius: r.height / 2, tint: capsule === exitVr ? "red" : "", interactive: capsule.classList.contains("interactive") };
+		if (rect.interactive && glassOn)
+		{
+			rect.glow = capsule instanceof HTMLButtonElement;
+			rect.image = await drawCapsule(capsule);
+			rect.tips = buttonsOf(capsule).filter((button) => button.title).map((button) =>
+			{
+				const b = button.getBoundingClientRect();
+				return { x: b.left - r.left, y: b.top - r.top, width: b.width, height: b.height, text: button.title };
+			});
+		}
+
+		capsules.push(capsule);
+		rects.push(rect);
+	}
+
+	// A newer layout was drawn meanwhile.
+	if (generation !== glassGeneration)
+	{
+		return;
+	}
+
+	glassCapsules = capsules;
+	const json = JSON.stringify(rects);
+	if (json !== lastGlass)
+	{
+		lastGlass = json;
+		shell.glass(rects);
+	}
+}
+
+function buttonsOf(capsule: HTMLElement): HTMLButtonElement[]
+{
+	return capsule instanceof HTMLButtonElement ? [capsule] : [...capsule.querySelectorAll<HTMLButtonElement>("button")];
+}
+
+// Draws a capsule's content (backgrounds, its ::before circles, SVG icons and text) as a base64 PNG at the screen's
+// scale, for its glass button. Drawings are kept by the capsule's markup and size.
+const drawings = new Map<string, string>();
+
+async function drawCapsule(capsule: HTMLElement): Promise<string>
+{
+	const box = capsule.getBoundingClientRect();
+	const scale = window.devicePixelRatio || 1;
+	const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+	const key = `${capsule.outerHTML}|${box.width}x${box.height}@${scale}|${dark}|${document.body.className}`;
+	const cached = drawings.get(key);
+	if (cached !== undefined)
+	{
+		return cached;
+	}
+
+	const canvas = document.createElement("canvas");
+	canvas.width = Math.ceil(box.width * scale);
+	canvas.height = Math.ceil(box.height * scale);
+	const context = canvas.getContext("2d")!;
+	context.scale(scale, scale);
+
+	const fill = (color: string, x: number, y: number, width: number, height: number, radius: number, opacity: number) =>
+	{
+		if (color === "transparent" || /rgba\(.*,\s*0\)$/.test(color))
+		{
+			return;
+		}
+
+		context.globalAlpha = opacity;
+		context.fillStyle = color;
+		context.beginPath();
+		context.roundRect(x, y, width, height, Math.min(radius, width / 2, height / 2));
+		context.fill();
+	};
+
+	const drawSvg = async (svg: SVGSVGElement, opacity: number) =>
+	{
+		const r = svg.getBoundingClientRect();
+		const copy = svg.cloneNode(true) as SVGSVGElement;
+		copy.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+		copy.setAttribute("width", String(r.width));
+		copy.setAttribute("height", String(r.height));
+		// Stylesheets don't reach an SVG drawn as an image, so its computed paint goes on each shape.
+		const originals = [svg, ...svg.querySelectorAll<SVGElement>("*")];
+		const copies = [copy, ...copy.querySelectorAll<SVGElement>("*")];
+		originals.forEach((original, i) =>
+		{
+			const style = getComputedStyle(original);
+			copies[i].setAttribute("style", `fill:${style.fill};stroke:${style.stroke};stroke-width:${style.strokeWidth};stroke-linecap:${style.strokeLinecap};stroke-linejoin:${style.strokeLinejoin};opacity:${style.opacity}`);
+		});
+		const image = new Image();
+		image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(copy))}`;
+		await image.decode();
+		context.globalAlpha = opacity;
+		context.drawImage(image, r.left - box.left, r.top - box.top, r.width, r.height);
+	};
+
+	const drawText = (node: Text, style: CSSStyleDeclaration, opacity: number) =>
+	{
+		const text = node.textContent?.trim();
+		if (!text)
+		{
+			return;
+		}
+
+		const range = document.createRange();
+		range.selectNodeContents(node);
+		const r = range.getBoundingClientRect();
+		context.globalAlpha = opacity;
+		context.fillStyle = style.color;
+		context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+		context.textBaseline = "alphabetic";
+		const metrics = context.measureText(text);
+		const ascent = metrics.fontBoundingBoxAscent;
+		const descent = metrics.fontBoundingBoxDescent;
+		context.fillText(text, r.left - box.left, r.top - box.top + (r.height + ascent - descent) / 2);
+	};
+
+	const walk = async (element: Element, opacity: number, isCapsule: boolean) =>
+	{
+		const style = getComputedStyle(element);
+		const alpha = isCapsule ? opacity : opacity * parseFloat(style.opacity);
+		if (!isCapsule)
+		{
+			const r = element.getBoundingClientRect();
+			fill(style.backgroundColor, r.left - box.left, r.top - box.top, r.width, r.height, parseFloat(style.borderTopLeftRadius) || 0, alpha);
+		}
+
+		// An absolutely placed ::before (the back and forward hover circles).
+		const before = getComputedStyle(element, "::before");
+		if (before.content !== "none" && before.position === "absolute")
+		{
+			const r = element.getBoundingClientRect();
+			const left = parseFloat(before.left) || 0;
+			const top = parseFloat(before.top) || 0;
+			const right = parseFloat(before.right) || 0;
+			const bottom = parseFloat(before.bottom) || 0;
+			fill(before.backgroundColor, r.left - box.left + left, r.top - box.top + top, r.width - left - right, r.height - top - bottom, parseFloat(before.borderTopLeftRadius) || 0, alpha);
+		}
+
+		for (const child of element.childNodes)
+		{
+			if (child instanceof Text)
+			{
+				drawText(child, style, alpha);
+			}
+
+			else if (child instanceof SVGSVGElement)
+			{
+				await drawSvg(child, alpha * parseFloat(getComputedStyle(child).opacity));
+			}
+
+			else if (child instanceof HTMLElement && !child.hidden && getComputedStyle(child).display !== "none")
+			{
+				await walk(child, alpha, false);
+			}
+		}
+	};
+
+	await walk(capsule, 1, true);
+	const png = canvas.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
+	if (drawings.size > 64)
+	{
+		drawings.clear();
+	}
+
+	drawings.set(key, png);
+	return png;
+}
+
+// Mouse events from the glass buttons: hover and pressed looks, and clicks on the button under the mouse.
+let pressedButton: HTMLButtonElement | null = null;
+
+function buttonAt(capsule: HTMLElement, x: number, y: number): HTMLButtonElement | null
+{
+	// A little slack, since the glass stretches toward the mouse.
+	const slack = 8;
+	return buttonsOf(capsule).find((button) =>
+	{
+		const r = button.getBoundingClientRect();
+		return x >= r.left - slack && x <= r.right + slack && y >= r.top - slack && y <= r.bottom + slack;
+	}) ?? null;
+}
+
+function setClass(capsule: HTMLElement, name: string, target: HTMLButtonElement | null): void
+{
+	let changed = false;
+	for (const button of buttonsOf(capsule))
+	{
+		const on = button === target;
+		if (button.classList.contains(name) !== on)
+		{
+			button.classList.toggle(name, on);
+			changed = true;
+		}
+	}
+
+	if (changed)
+	{
+		syncGlass();
+	}
+}
+
+shell.onGlassEvent((event) =>
+{
+	const capsule = glassCapsules[event.index];
+	if (!capsule)
+	{
+		return;
+	}
+
+	const target = buttonAt(capsule, event.x, event.y);
+	if (event.type === "enter" || event.type === "move")
+	{
+		setClass(capsule, "hover", pressedButton ? null : target);
+	}
+
+	else if (event.type === "exit")
+	{
+		setClass(capsule, "hover", null);
+	}
+
+	else if (event.type === "down")
+	{
+		if (target !== status)
+		{
+			hidePopover();
+		}
+
+		pressedButton = target && !target.disabled ? target : null;
+		setClass(capsule, "hover", null);
+		setClass(capsule, "pressed", pressedButton);
+	}
+
+	else if (event.type === "drag")
+	{
+		setClass(capsule, "pressed", pressedButton && target === pressedButton ? pressedButton : null);
+	}
+
+	else if (event.type === "up")
+	{
+		const pressed = pressedButton;
+		pressedButton = null;
+		setClass(capsule, "pressed", null);
+		setClass(capsule, "hover", target);
+		if (pressed && pressed === target && !pressed.disabled)
+		{
+			pressed.click();
+		}
+	}
+});
+
 const capsuleObserver = new ResizeObserver(syncGlass);
-for (const capsule of document.querySelectorAll<HTMLElement>(".capsule"))
+for (const capsule of document.querySelectorAll<HTMLElement>(".capsule, #status"))
 {
 	capsuleObserver.observe(capsule);
 }

@@ -129,8 +129,47 @@ namespace
 			type = NSEventTypeMouseMoved;
 		}
 
+		// Movement since the last event, as real mouse events carry (deltaX/deltaY; AppKit's glass reads them).
+		static double lastX = 0;
+		static double lastY = 0;
+		double dx = e.type == "mouseDown" ? 0 : e.x - lastX;
+		double dy = e.type == "mouseDown" ? 0 : e.y - lastY;
+		lastX = e.x;
+		lastY = e.y;
+		NSPoint base = windowPoint(window, e.x, e.y);
+		if (type == NSEventTypeLeftMouseDragged || type == NSEventTypeRightMouseDragged || type == NSEventTypeMouseMoved)
+		{
+			CGEventType cgType = type == NSEventTypeLeftMouseDragged ? kCGEventLeftMouseDragged : type == NSEventTypeRightMouseDragged ? kCGEventRightMouseDragged : kCGEventMouseMoved;
+			NSPoint screen = [window convertPointToScreen:base];
+			double primaryHeight = NSHeight(NSScreen.screens.firstObject.frame);
+			CGEventRef cg = CGEventCreateMouseEvent(nullptr, cgType, CGPointMake(screen.x, primaryHeight - screen.y), right ? kCGMouseButtonRight : kCGMouseButtonLeft);
+			if (cg)
+			{
+				using SetWindowLocation = void (*)(CGEventRef, CGPoint);
+				static auto setWindowLocation = (SetWindowLocation)dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
+				if (setWindowLocation)
+				{
+					setWindowLocation(cg, CGPointMake(base.x, NSHeight(window.frame) - base.y));
+				}
+
+				CGEventSetFlags(cg, (CGEventFlags)flags(e.modifiers));
+				CGEventSetIntegerValueField(cg, kCGMouseEventDeltaX, (int64_t)llround(dx));
+				CGEventSetIntegerValueField(cg, kCGMouseEventDeltaY, (int64_t)llround(dy));
+				CGEventSetDoubleValueField(cg, kCGMouseEventPressure, type == NSEventTypeMouseMoved ? 0 : 1);
+				CGEventSetIntegerValueField(cg, kCGMouseEventWindowUnderMousePointer, window.windowNumber);
+				CGEventSetIntegerValueField(cg, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, window.windowNumber);
+				CGEventSetIntegerValueField(cg, (CGEventField)51, window.windowNumber);
+				NSEvent* event = [NSEvent eventWithCGEvent:cg];
+				CFRelease(cg);
+				if (event.window == window)
+				{
+					return event;
+				}
+			}
+		}
+
 		return [NSEvent mouseEventWithType:type
-			location:windowPoint(window, e.x, e.y)
+			location:base
 			modifierFlags:flags(e.modifiers)
 			timestamp:NSProcessInfo.processInfo.systemUptime
 			windowNumber:window.windowNumber
@@ -166,6 +205,12 @@ namespace testinput
 			return "no browser window";
 		}
 
+		// A sheet (a dialog on the window) takes the keys, as it does for real input.
+		if ((e.type == "keyDown" || e.type == "keyUp") && window.attachedSheet)
+		{
+			window = window.attachedSheet;
+		}
+
 		NSEvent* event = nil;
 		if (e.type == "scroll")
 		{
@@ -190,6 +235,18 @@ namespace testinput
 		if (!event)
 		{
 			return "couldn't make the " + e.type + " event";
+		}
+
+		if (getenv("TIDEPOOL_TEST_DEBUG") && event.type != NSEventTypeScrollWheel && event.type != NSEventTypeKeyDown && event.type != NSEventTypeKeyUp)
+		{
+			NSView* frame = window.contentView.superview;
+			NSView* hit = [frame hitTest:event.locationInWindow];
+			NSMutableArray* order = [NSMutableArray array];
+			for (NSView* child in window.contentView.subviews)
+			{
+				[order addObject:NSStringFromClass([child class])];
+			}
+			NSLog(@"testinput hit %@ (subviews %@)", NSStringFromClass([hit class]), [order componentsJoinedByString:@", "]);
 		}
 
 		if (getenv("TIDEPOOL_TEST_DEBUG"))
@@ -222,9 +279,23 @@ namespace testinput
 
 		else
 		{
-			// Monitors don't see events sent to the window, so the glass gets them as from its monitor.
-			pageview::glassMouse((__bridge void*)event);
 			[window sendEvent:event];
+			// Tracking areas come from the window server, so injected moves don't reach them: glass buttons get their
+			// enter, move and exit here instead.
+			if (event.type == NSEventTypeMouseMoved)
+			{
+				static __weak NSView* hovered = nil;
+				NSView* hit = [window.contentView.superview hitTest:event.locationInWindow];
+				NSView* button = [hit isKindOfClass:NSClassFromString(@"TPGlassContent")] ? hit : nil;
+				if (hovered != button)
+				{
+					[hovered mouseExited:event];
+					hovered = button;
+					[button mouseEntered:event];
+				}
+
+				[button mouseMoved:event];
+			}
 		}
 
 		return "";

@@ -23,6 +23,7 @@
 			--capsule: rgba(255, 255, 255, 0.72);
 			--capsule-edge: rgba(0, 0, 0, 0.1);
 			--panel: rgb(250, 250, 252);
+			--swipe: #c7c7cc;
 			--panel-edge: rgba(0, 0, 0, 0.12);
 		}
 
@@ -45,8 +46,40 @@
 				--capsule: rgba(255, 255, 255, 0.1);
 				--capsule-edge: rgba(255, 255, 255, 0.12);
 				--panel: rgb(40, 40, 46);
+				--swipe: #48484a;
 				--panel-edge: rgba(255, 255, 255, 0.12);
 			}
+		}
+
+		/* A page's theme color (see shell-ui.ts): the toolbar's colors follow its lightness, not the system's. */
+		body.theme-light
+		{
+			color-scheme: light;
+			--text: #1c1c22;
+			--muted: #6e6e78;
+			--hover: rgba(0, 0, 0, 0.08);
+			--press: rgba(0, 0, 0, 0.14);
+			--icon: #1c1c1e;
+			--icon-disabled: rgba(28, 28, 30, 0.3);
+			--divider: rgba(0, 0, 0, 0.15);
+			--field-shade: transparent;
+			--capsule: rgba(255, 255, 255, 0.72);
+			--capsule-edge: rgba(0, 0, 0, 0.1);
+		}
+
+		body.theme-dark
+		{
+			color-scheme: dark;
+			--text: #ececf1;
+			--muted: #9c9ca8;
+			--hover: rgba(255, 255, 255, 0.12);
+			--press: rgba(255, 255, 255, 0.2);
+			--icon: #ffffff;
+			--icon-disabled: rgba(255, 255, 255, 0.3);
+			--divider: rgba(255, 255, 255, 0.25);
+			--field-shade: rgba(0, 0, 0, 0.14);
+			--capsule: rgba(255, 255, 255, 0.1);
+			--capsule-edge: rgba(255, 255, 255, 0.12);
 		}
 
 		*
@@ -165,14 +198,29 @@
 			transition: background-color 0.12s;
 		}
 
-		.history:hover:not(:disabled)::before
+		/* .hover and .pressed: the same, from the native glass button's mouse events (see shell-ui.ts). */
+		.history:hover:not(:disabled)::before, .history.hover:not(:disabled)::before
 		{
 			background: var(--hover);
 		}
 
-		.history:active:not(:disabled)::before
+		.history:active:not(:disabled)::before, .history.pressed:not(:disabled)::before
 		{
 			background: var(--press);
+		}
+
+		/* Glass buttons are native, over the toolbar, and draw a picture of their content (see shell-ui.ts), so the
+		   content here only lays them out and takes clicks from them. */
+		body.glass .capsule.interactive
+		{
+			/* Not visibility: hidden, which would drop it from the no-drag regions (the window would take the clicks). */
+			opacity: 0;
+		}
+
+		body.glass .capsule.interactive *, body.glass .capsule.interactive *::before
+		{
+			transition: none !important;
+			animation: none !important;
 		}
 
 		.history:disabled
@@ -202,16 +250,15 @@
 		#nav
 		{
 			position: relative;
-			padding: 3px;
 			margin: 0;
 		}
 
-		/* The field: a smaller glass capsule inside the URL capsule, as in Safari. */
+		/* The field: one glass capsule, as tall as the others. */
 		#field
 		{
 			position: relative;
-			height: 30px;
-			border-radius: 15px;
+			height: 36px;
+			border-radius: 18px;
 			display: flex;
 			align-items: center;
 			outline: 2px solid transparent;
@@ -219,7 +266,7 @@
 			transition: outline-color 0.2s ease-out, outline-offset 0.2s ease-out;
 		}
 
-		/* Safari's field is a little darker than the capsule around it. */
+		/* A little darker than the other glass in dark mode, like Safari's field. */
 		body.glass #field
 		{
 			background: var(--field-shade);
@@ -249,6 +296,12 @@
 			-webkit-user-select: text;
 		}
 
+		/* Unfocused, the field reads as a button: no text cursor. */
+		#field:not(.focused) #url
+		{
+			cursor: default;
+		}
+
 		#field.focused #url
 		{
 			padding-left: 12px;
@@ -266,7 +319,7 @@
 		#favicon
 		{
 			position: absolute;
-			top: 7px;
+			top: 10px;
 			width: 16px;
 			height: 16px;
 			border-radius: 3px;
@@ -431,31 +484,31 @@
 			color: var(--text);
 		}
 
-		#status::before
+		#status .dot
 		{
-			content: "";
+			flex: none;
 			width: 8px;
 			height: 8px;
 			border-radius: 50%;
 			background: var(--muted);
 		}
 
-		#status.ready::before
+		#status.ready .dot
 		{
 			background: var(--good);
 		}
 
-		#status.absent::before
+		#status.absent .dot
 		{
 			background: var(--bad);
 		}
 
-		#status.present::before
+		#status.present .dot, #status.notWorn .dot
 		{
 			background: var(--warn);
 		}
 
-		#status.starting::before, #status.connecting::before
+		#status.starting .dot, #status.connecting .dot
 		{
 			background: var(--warn);
 			animation: pulse 1s ease-in-out infinite alternate;
@@ -540,11 +593,21 @@
 			display: grid;
 			place-items: center;
 			border-radius: 50%;
-			background: var(--panel);
+			background: var(--swipe);
 			color: var(--text);
-			box-shadow: 0 0 0 0.5px var(--panel-edge), 0 4px 16px rgba(0, 0, 0, 0.25);
+			opacity: 0.5;
 			pointer-events: none;
-			transition: background-color 0.15s, color 0.15s;
+		}
+
+		/* Letting go: it went (fades out) or it didn't (slides back out). Quicker than AppKit's spring. */
+		#swipe.leaving
+		{
+			transition: opacity 0.16s ease-out;
+		}
+
+		#swipe.returning
+		{
+			transition: transform 0.18s ease-out;
 		}
 
 		#swipe.forward
@@ -556,12 +619,6 @@
 		#swipe.forward svg
 		{
 			transform: scaleX(-1);
-		}
-
-		#swipe.ready
-		{
-			background: var(--accent);
-			color: white;
 		}
 
 		#swipe svg
@@ -607,7 +664,7 @@
 			</div>
 		</div>
 		<div id="center">
-			<form id="nav" class="capsule">
+			<form id="nav">
 				<div id="field" class="capsule">
 					<img id="favicon" alt="" hidden>
 					<input id="url" spellcheck="false" autocomplete="off" placeholder="Enter a URL">
@@ -618,7 +675,7 @@
 			<div id="suggestions" hidden></div>
 		</div>
 		<div id="right">
-			<button id="status" class="starting" tabindex="-1">Starting WiVRn…</button>
+			<button id="status" class="starting" tabindex="-1"><span class="dot"></span><span id="status-label">Starting WiVRn…</span></button>
 			<button id="exit-vr" class="capsule interactive" title="Exit VR (⌘E)" hidden>Exit VR</button>
 		</div>
 	</div>

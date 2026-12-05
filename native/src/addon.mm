@@ -8,6 +8,7 @@
 #include "page_view.h"
 #include "surface_blit.h"
 #include "swipe.h"
+#include "rubberband.h"
 #include "test_input.h"
 #include "xr_session.h"
 #include "xr_util.h"
@@ -429,7 +430,7 @@ static Napi::Value PageViewPlacement(const Napi::CallbackInfo& info)
 	return Napi::String::New(info.Env(), pageview::placement());
 }
 
-// setGlass([{ x, y, width, height, radius, tint, interactive }]): returns whether there is glass.
+// setGlass([{ x, y, width, height, radius, tint, interactive, glow, image, tips }]): returns whether there is glass.
 static Napi::Value SetGlass(const Napi::CallbackInfo& info)
 {
 	std::vector<pageview::Glass> rects;
@@ -440,7 +441,20 @@ static Napi::Value SetGlass(const Napi::CallbackInfo& info)
 		{
 			Napi::Object o = list.Get(i).As<Napi::Object>();
 			auto n = [&](const char* key) { Napi::Value v = o.Get(key); return v.IsNumber() ? v.As<Napi::Number>().DoubleValue() : 0.0; };
-			rects.push_back({ n("x"), n("y"), n("width"), n("height"), n("radius"), o.Has("tint") && o.Get("tint").IsString() ? o.Get("tint").As<Napi::String>().Utf8Value() : std::string(), o.Get("interactive").ToBoolean().Value() });
+			auto str = [&](Napi::Object from, const char* key) { Napi::Value v = from.Get(key); return v.IsString() ? v.As<Napi::String>().Utf8Value() : std::string(); };
+			pageview::Glass glass { n("x"), n("y"), n("width"), n("height"), n("radius"), str(o, "tint"), o.Get("interactive").ToBoolean().Value(), o.Get("glow").ToBoolean().Value(), str(o, "image"), {} };
+			if (o.Get("tips").IsArray())
+			{
+				Napi::Array tips = o.Get("tips").As<Napi::Array>();
+				for (uint32_t j = 0; j < tips.Length(); j++)
+				{
+					Napi::Object t = tips.Get(j).As<Napi::Object>();
+					auto tn = [&](const char* key) { Napi::Value v = t.Get(key); return v.IsNumber() ? v.As<Napi::Number>().DoubleValue() : 0.0; };
+					glass.tips.push_back({ tn("x"), tn("y"), tn("width"), tn("height"), str(t, "text") });
+				}
+			}
+
+			rects.push_back(glass);
 		}
 	}
 
@@ -453,12 +467,14 @@ static Napi::Value CaptureWindow(const Napi::CallbackInfo& info)
 	return Napi::String::New(info.Env(), pageview::capture(path));
 }
 
-// setBackdrop(red, green, blue): the window's color under the page and toolbar, sRGB 0 to 255.
+// setBackdrop(red, green, blue, appearance): the window's color under the page and toolbar, sRGB 0 to 255, and the
+// glass's appearance over it ("dark", "light", or "" for the system's).
 static Napi::Value SetBackdrop(const Napi::CallbackInfo& info)
 {
 	if (info.Length() >= 3)
 	{
-		pageview::setBackdrop(info[0].ToNumber().DoubleValue() / 255, info[1].ToNumber().DoubleValue() / 255, info[2].ToNumber().DoubleValue() / 255);
+		std::string appearance = info.Length() > 3 && info[3].IsString() ? info[3].As<Napi::String>().Utf8Value() : "";
+		pageview::setBackdrop(info[0].ToNumber().DoubleValue() / 255, info[1].ToNumber().DoubleValue() / 255, info[2].ToNumber().DoubleValue() / 255, appearance);
 	}
 
 	return info.Env().Undefined();
@@ -500,6 +516,49 @@ static Napi::Value SwipeStart(const Napi::CallbackInfo& info)
 			obj.Set("type", ev->type);
 			obj.Set("back", ev->back);
 			obj.Set("progress", ev->progress);
+			delete ev;
+			callback.Call({ obj });
+		});
+
+		if (status != napi_ok)
+		{
+			delete ev;
+		}
+	});
+	return env.Undefined();
+}
+
+struct GlassEvent
+{
+	int index;
+	std::string type;
+	double x;
+	double y;
+};
+
+// glassEvents(onEvent): onEvent({ index, type, x, y }) for mouse events on glass buttons (see page_view.h).
+static Napi::Value GlassEvents(const Napi::CallbackInfo& info)
+{
+	Napi::Env env = info.Env();
+	if (info.Length() < 1 || !info[0].IsFunction())
+	{
+		Napi::TypeError::New(env, "glassEvents(onEvent) needs a callback").ThrowAsJavaScriptException();
+		return env.Undefined();
+	}
+
+	auto tsfn = std::make_shared<Napi::ThreadSafeFunction>(
+		Napi::ThreadSafeFunction::New(env, info[0].As<Napi::Function>(), "tidepool-glass", 0, 1));
+	tsfn->Unref(env);
+	pageview::setGlassHandler([tsfn](int index, const std::string& type, double x, double y)
+	{
+		auto* ev = new GlassEvent { index, type, x, y };
+		napi_status status = tsfn->NonBlockingCall(ev, [](Napi::Env env, Napi::Function callback, GlassEvent* ev)
+		{
+			Napi::Object obj = Napi::Object::New(env);
+			obj.Set("index", ev->index);
+			obj.Set("type", ev->type);
+			obj.Set("x", ev->x);
+			obj.Set("y", ev->y);
 			delete ev;
 			callback.Call({ obj });
 		});
@@ -558,6 +617,31 @@ static Napi::Value SetSwipeEdges(const Napi::CallbackInfo& info)
 	return info.Env().Undefined();
 }
 
+// setScrollEdges(left, right, top, bottom): the edges a scroll further rubber-bands at (see rubberband.h).
+static Napi::Value SetScrollEdges(const Napi::CallbackInfo& info)
+{
+	auto flag = [&](size_t i) { return info.Length() > i && info[i].ToBoolean().Value(); };
+	rubberband::setEdges(flag(0), flag(1), flag(2), flag(3));
+	return info.Env().Undefined();
+}
+
+static Napi::Value SetRubberbandEnabled(const Napi::CallbackInfo& info)
+{
+	rubberband::setEnabled(info.Length() > 0 && info[0].ToBoolean().Value());
+	return info.Env().Undefined();
+}
+
+// setOverscrollColor(red, green, blue): past the page's edges while rubber-banding, sRGB 0 to 255.
+static Napi::Value SetOverscrollColor(const Napi::CallbackInfo& info)
+{
+	if (info.Length() >= 3)
+	{
+		pageview::setOverscrollColor(info[0].ToNumber().DoubleValue() / 255, info[1].ToNumber().DoubleValue() / 255, info[2].ToNumber().DoubleValue() / 255);
+	}
+
+	return info.Env().Undefined();
+}
+
 static Napi::Value PageViewScale(const Napi::CallbackInfo& info)
 {
 	return Napi::Number::New(info.Env(), pageview::scale());
@@ -587,6 +671,10 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("probeHeadset", Napi::Function::New(env, ProbeHeadset));
 	exports.Set("setBackdrop", Napi::Function::New(env, SetBackdrop));
 	exports.Set("swipeStart", Napi::Function::New(env, SwipeStart));
+	exports.Set("glassEvents", Napi::Function::New(env, GlassEvents));
+	exports.Set("setScrollEdges", Napi::Function::New(env, SetScrollEdges));
+	exports.Set("setRubberbandEnabled", Napi::Function::New(env, SetRubberbandEnabled));
+	exports.Set("setOverscrollColor", Napi::Function::New(env, SetOverscrollColor));
 	exports.Set("setSwipeEdges", Napi::Function::New(env, SetSwipeEdges));
 	exports.Set("testSendEvent", Napi::Function::New(env, TestSendEvent));
 	exports.Set("applyHaptic", Napi::Function::New(env, ApplyHaptic));

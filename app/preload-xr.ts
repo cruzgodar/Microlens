@@ -47,9 +47,13 @@ else
 		{
 			frameHandler = handler;
 		},
-		canEnterVr()
+		prepareVr()
 		{
-			return ipcRenderer.sendSync(Channels.canEnterVr) === true;
+			return ipcRenderer.invoke(Channels.prepareVr).then((allowed) => allowed === true);
+		},
+		dialog(message)
+		{
+			return ipcRenderer.sendSync(Channels.dialog, message);
 		},
 		haptic(hand, intensity, durationMs)
 		{
@@ -65,55 +69,79 @@ else
 	});
 }
 
-// Two-finger swipes go back or forward only from a horizontal edge, so main hears whether the page (any scroller under
-// the mouse, and the document) is scrolled all the way left and right.
+// Two-finger swipes go back or forward only from a horizontal edge, and scrolling past an edge rubber-bands, so main
+// hears which edges the page (every scroller under the mouse, and the document) is scrolled to. Sent each frame
+// something scrolled, even unchanged: main assumes the page left an edge as soon as it scrolls away from it.
 let pointed: Element | null = null;
-let lastPinned = "";
 let pinnedQueued = false;
 
-function atEdges(el: Element): { left: boolean; right: boolean }
+function atEdges(el: Element): { left: boolean; right: boolean; top: boolean; bottom: boolean }
 {
-	const max = el.scrollWidth - el.clientWidth;
+	const maxX = el.scrollWidth - el.clientWidth;
+	const maxY = el.scrollHeight - el.clientHeight;
 	const x = el.scrollLeft;
+	const y = el.scrollTop;
 	// Right-to-left scrollers count down from 0.
-	if (getComputedStyle(el).direction === "rtl")
+	const rtl = getComputedStyle(el).direction === "rtl";
+	return {
+		left: rtl ? x <= -maxX + 1 : x <= 1,
+		right: rtl ? x >= -1 : x >= maxX - 1,
+		top: y <= 1,
+		bottom: y >= maxY - 1,
+	};
+}
+
+function backgroundOf(): string
+{
+	for (const el of [document.documentElement, document.body])
 	{
-		return { left: x <= -max + 1, right: x >= -1 };
+		const color = el ? getComputedStyle(el).backgroundColor : "";
+		if (color && color !== "transparent" && !/rgba\(.*,\s*0\)$/.test(color))
+		{
+			return color;
+		}
 	}
 
-	return { left: x <= 1, right: x >= max - 1 };
+	return matchMedia("(prefers-color-scheme: dark)").matches && getComputedStyle(document.documentElement).colorScheme.includes("dark") ? "rgb(18, 18, 18)" : "rgb(255, 255, 255)";
 }
 
 function reportPinned(): void
 {
 	pinnedQueued = false;
-	let left = true;
-	let right = true;
+	const pinned = { left: true, right: true, top: true, bottom: true };
+	let scrollsX = false;
+	const add = (el: Element) =>
+	{
+		const edges = atEdges(el);
+		const style = getComputedStyle(el);
+		const isRoot = el === document.scrollingElement;
+		if (el.scrollWidth > el.clientWidth + 1 && (isRoot || /auto|scroll/.test(style.overflowX)))
+		{
+			scrollsX = true;
+			pinned.left &&= edges.left;
+			pinned.right &&= edges.right;
+		}
+
+		if (el.scrollHeight > el.clientHeight + 1 && (isRoot || /auto|scroll/.test(style.overflowY)))
+		{
+			pinned.top &&= edges.top;
+			pinned.bottom &&= edges.bottom;
+		}
+	};
+
 	const root = document.scrollingElement;
 	for (let el: Element | null = pointed; el && el !== root; el = el.parentElement)
 	{
-		if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX))
-		{
-			const edges = atEdges(el);
-			left &&= edges.left;
-			right &&= edges.right;
-		}
+		add(el);
 	}
 
-	if (root && root.scrollWidth > root.clientWidth + 1)
+	if (root)
 	{
-		const edges = atEdges(root);
-		left &&= edges.left;
-		right &&= edges.right;
+		add(root);
 	}
 
-	const key = `${left} ${right}`;
-	if (key !== lastPinned)
-	{
-		lastPinned = key;
-		const message: PinnedMessage = { version: PROTOCOL_VERSION, left, right };
-		ipcRenderer.send(Channels.pinned, message);
-	}
+	const message: PinnedMessage = { version: PROTOCOL_VERSION, ...pinned, scrollsX, background: backgroundOf() };
+	ipcRenderer.send(Channels.pinned, message);
 }
 
 function queuePinned(): void
@@ -121,7 +149,7 @@ function queuePinned(): void
 	if (!pinnedQueued)
 	{
 		pinnedQueued = true;
-		setTimeout(reportPinned, 100);
+		requestAnimationFrame(reportPinned);
 	}
 }
 
@@ -131,5 +159,6 @@ window.addEventListener("mousemove", (event) =>
 	queuePinned();
 }, { capture: true, passive: true });
 window.addEventListener("scroll", queuePinned, { capture: true, passive: true });
+window.addEventListener("wheel", queuePinned, { capture: true, passive: true });
 window.addEventListener("resize", queuePinned, { passive: true });
 window.addEventListener("load", queuePinned);

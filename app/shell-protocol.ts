@@ -20,6 +20,7 @@ export const ShellChannels = {
 	focusUrl: "shell:focus-url",
 	swipe: "shell:swipe",             // SwipeEvent
 	popover: "shell:popover",         // string: a note pointing at the headset status
+	glassEvent: "shell:glass-event",  // GlassEvent
 } as const;
 
 export interface ShellState
@@ -39,12 +40,15 @@ export interface ShellState
 	recentUrls: string[];
 	// The page's icon URL, or "".
 	favicon: string;
+	// The toolbar's color when the page sets one (its theme-color), and whether it's dark; null for the system's.
+	theme: { color: string; dark: boolean } | null;
 }
 
 // The headset, as the toolbar shows it: "ready" once it's connected to WiVRn (VR can start), "present" while it's
-// plugged in over USB but not connected, "absent" with neither, "connecting" while starting WiVRn and the headset's
-// client, "starting" while WiVRn starts at launch, and "off" with --no-xr.
-export type HeadsetLink = "off" | "starting" | "connecting" | "ready" | "present" | "absent";
+// plugged in over USB and worn but not connected, "notWorn" while it's plugged in but off someone's head, "absent"
+// with none of that, "connecting" while starting WiVRn and the headset's client, "starting" while WiVRn starts at
+// launch, and "off" with --no-xr.
+export type HeadsetLink = "off" | "starting" | "connecting" | "ready" | "present" | "notWorn" | "absent";
 
 // A glass shape behind the toolbar, in points from the window's top-left corner.
 export interface GlassRect
@@ -55,8 +59,22 @@ export interface GlassRect
 	height: number;
 	radius: number;
 	tint: "" | "red" | "accent";
-	// Glows when pressed and stretches when dragged, like a glass button.
+	// A glass button: native, over the toolbar, glowing when pressed and stretching when dragged. It draws image (a
+	// base64 PNG of its content, drawn by the toolbar) and sends its mouse events back as GlassEvents.
 	interactive: boolean;
+	// Lightens while the mouse is over it.
+	glow?: boolean;
+	image?: string;
+	tips?: { x: number; y: number; width: number; height: number; text: string }[];
+}
+
+// A mouse event on a glass button: its index in the last glass() list, and where, in window points.
+export interface GlassEvent
+{
+	index: number;
+	type: "enter" | "move" | "exit" | "down" | "drag" | "up";
+	x: number;
+	y: number;
 }
 
 // A step of a two-finger swipe back or forward (see native/src/swipe.h).
@@ -111,4 +129,5 @@ export interface ShellBridge
 	onFocusUrl(handler: () => void): void;
 	onSwipe(handler: (event: SwipeEvent) => void): void;
 	onPopover(handler: (text: string) => void): void;
+	onGlassEvent(handler: (event: GlassEvent) => void): void;
 }
