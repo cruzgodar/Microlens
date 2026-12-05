@@ -255,7 +255,8 @@ namespace pageview
 			return "unavailable";
 		}
 
-		CGImageRef image = create(CGRectNull, 8 /* kCGWindowListOptionIncludingWindow */, (uint32_t)g_view.window.windowNumber, 0);
+		// Without the shadow, so it lines up with webContents.capturePage.
+		CGImageRef image = create(CGRectNull, 8 /* kCGWindowListOptionIncludingWindow */, (uint32_t)g_view.window.windowNumber, 1 /* kCGWindowImageBoundsIgnoreFraming */);
 		if (!image)
 		{
 			return "no image";

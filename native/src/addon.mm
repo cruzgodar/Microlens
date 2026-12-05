@@ -8,6 +8,7 @@
 #include "page_view.h"
 #include "surface_blit.h"
 #include "swipe.h"
+#include "test_input.h"
 #include "xr_session.h"
 #include "xr_util.h"
 
@@ -500,6 +501,46 @@ static Napi::Value SwipeStart(const Napi::CallbackInfo& info)
 	return env.Undefined();
 }
 
+// Test hook: testSendEvent({ type, x, y, button, clickCount, modifiers, characters, charactersIgnoringModifiers,
+// keyCode, dx, dy, phase, momentumPhase, queue }) makes a native input event in the app (see test_input.h). Returns an
+// error or "".
+static Napi::Value TestSendEvent(const Napi::CallbackInfo& info)
+{
+	Napi::Env env = info.Env();
+	if (info.Length() < 1 || !info[0].IsObject())
+	{
+		Napi::TypeError::New(env, "testSendEvent(event) needs an object").ThrowAsJavaScriptException();
+		return env.Undefined();
+	}
+
+	Napi::Object o = info[0].As<Napi::Object>();
+	auto num = [&](const char* key, double fallback)
+	{
+		return o.Has(key) && o.Get(key).IsNumber() ? o.Get(key).As<Napi::Number>().DoubleValue() : fallback;
+	};
+	auto str = [&](const char* key)
+	{
+		return o.Has(key) && o.Get(key).IsString() ? o.Get(key).As<Napi::String>().Utf8Value() : std::string();
+	};
+
+	testinput::Event e;
+	e.type = str("type");
+	e.x = num("x", 0);
+	e.y = num("y", 0);
+	e.button = (int)num("button", 0);
+	e.clickCount = (int)num("clickCount", 1);
+	e.modifiers = (unsigned)num("modifiers", 0);
+	e.characters = str("characters");
+	e.charactersIgnoringModifiers = str("charactersIgnoringModifiers");
+	e.keyCode = (int)num("keyCode", 0);
+	e.dx = num("dx", 0);
+	e.dy = num("dy", 0);
+	e.phase = (int)num("phase", 0);
+	e.momentumPhase = (int)num("momentumPhase", 0);
+	e.queue = o.Has("queue") && o.Get("queue").ToBoolean();
+	return Napi::String::New(env, testinput::send(e));
+}
+
 static Napi::Value SetSwipeEdges(const Napi::CallbackInfo& info)
 {
 	swipe::setEdges(info.Length() > 0 && info[0].ToBoolean(), info.Length() > 1 && info[1].ToBoolean());
@@ -535,6 +576,7 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("probeHeadset", Napi::Function::New(env, ProbeHeadset));
 	exports.Set("swipeStart", Napi::Function::New(env, SwipeStart));
 	exports.Set("setSwipeEdges", Napi::Function::New(env, SetSwipeEdges));
+	exports.Set("testSendEvent", Napi::Function::New(env, TestSendEvent));
 	exports.Set("applyHaptic", Napi::Function::New(env, ApplyHaptic));
 	exports.Set("inspectSurface", Napi::Function::New(env, InspectSurface));
 	exports.Set("submitSurface", Napi::Function::New(env, SubmitSurface));

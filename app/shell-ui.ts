@@ -378,9 +378,10 @@ shell.onSwipe((event) =>
 		swipeArrow.classList.add("ready");
 	}
 
-	const progress = Math.min(1, event.progress);
-	swipeArrow.style.transform = `translateX(${(event.back ? 1 : -1) * progress * 76}px)`;
-	swipeArrow.style.opacity = String(Math.min(1, progress * 4));
+	// AppKit goes back or forward from about 0.3 of a swipe, so the arrow is all the way in by then.
+	const shown = Math.min(1, event.progress / 0.3);
+	swipeArrow.style.transform = `translateX(${(event.back ? 1 : -1) * shown * 76}px)`;
+	swipeArrow.style.opacity = String(Math.min(1, shown * 3));
 });
 
 const statusLabels: Record<ShellState["link"], string> = {

@@ -11,6 +11,7 @@ import { ensureServer, prepareHeadset } from "./headset";
 import { log, logFilePath } from "./log";
 import { createShellWindow, Shell } from "./shell";
 import type { GlassRect, HeadsetLink, PageArea, ShellState, SwipeEvent } from "./shell-protocol";
+import { installTestHook, TestEvent } from "./test-hook";
 
 // Pages are local test content or the user's own dev server; the CSP warning is noise in our logs.
 process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = "true";
@@ -111,6 +112,7 @@ interface Addon
 	probeHeadset(): void;
 	swipeStart(onEvent: (event: SwipeEvent) => void): void;
 	setSwipeEdges(back: boolean, forward: boolean): void;
+	testSendEvent(event: TestEvent): string;
 }
 
 const defaultUrl = pathToFileURL(path.join(__dirname, "..", "test-pages", "stereo-colors.html")).href;
@@ -449,9 +451,9 @@ function connectHeadset(): void
 
 // --- browser window ---
 
-function sendState(): void
+function shellState(): ShellState
 {
-	const state: ShellState = {
+	return {
 		url: contentWindow?.url() ?? contentUrl,
 		title: contentWindow?.title() ?? "",
 		loading: contentWindow?.loading() ?? false,
@@ -464,7 +466,11 @@ function sendState(): void
 		glass,
 		recentUrls: saved.recentUrls ?? [],
 	};
-	shell?.sendState(state);
+}
+
+function sendState(): void
+{
+	shell?.sendState(shellState());
 	updateSwipeEdges();
 }
 
@@ -566,12 +572,12 @@ function openShell(): void
 	{
 		if (event.type === "begin" || event.type === "cancel")
 		{
-			log(`swipe ${event.back ? "back" : "forward"} ${event.type === "begin" ? "started" : "cancelled"}`);
+			log(`swipe ${event.back ? "back" : "forward"} ${event.type === "begin" ? "started" : `cancelled at ${event.progress.toFixed(2)}`}`);
 		}
 
 		else if (event.type === "commit")
 		{
-			log(`swipe ${event.back ? "back" : "forward"}`);
+			log(`swipe ${event.back ? "back" : "forward"} at ${event.progress.toFixed(2)}`);
 			if (event.back)
 			{
 				contentWindow?.back();
@@ -587,6 +593,20 @@ function openShell(): void
 	});
 
 	Menu.setApplicationMenu(buildMenu());
+
+	if (process.env.TIDEPOOL_TEST)
+	{
+		installTestHook({
+			testSendEvent: (event) => addon.testSendEvent(event),
+			captureWindow: (file) => addon.captureWindow(file),
+			scale: () => addon.pageViewScale(),
+			shellWindow: () => shell?.window,
+			pageWindow: () => contentWindow?.window,
+			pageArea: () => pageArea,
+			state: shellState,
+			navigate,
+		});
+	}
 }
 
 // Edit commands go to the page while its area has focus, else to the toolbar.

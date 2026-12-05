@@ -11,7 +11,8 @@
 				"src/input.mm",
 				"src/surface_blit.mm",
 				"src/page_view.mm",
-				"src/swipe.mm"
+				"src/swipe.mm",
+				"src/test_input.mm"
 			],
 			"include_dirs": [
 				"<!(node -p \"require('node-addon-api').include_dir\")",
