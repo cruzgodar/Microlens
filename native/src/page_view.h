@@ -62,7 +62,7 @@ namespace pageview
 	// Where the page area is, in points from the content view's top-left corner.
 	void setFrame(double x, double y, double width, double height);
 
-	// Shows a painted surface (Tidepool's own copy of a paint): copied on the GPU into the layer's own surfaces.
+	// Shows a painted surface (Microlens's own copy of a paint): copied on the GPU into the layer's own surfaces.
 	// leftEye: the surface is the side-by-side VR image; show its left half, fitted to the area on black.
 	void show(IOSurfaceRef surface, bool leftEye);
 

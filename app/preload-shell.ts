@@ -22,5 +22,5 @@ const bridge: ShellBridge = {
 	symbols: () => ipcRenderer.sendSync(ShellChannels.symbols),
 };
 
-contextBridge.exposeInMainWorld("tidepoolShell", bridge);
+contextBridge.exposeInMainWorld("microlensShell", bridge);
 window.addEventListener("DOMContentLoaded", () => ipcRenderer.send(ShellChannels.ready));

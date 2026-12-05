@@ -87,7 +87,7 @@ static Napi::Value Start(const Napi::CallbackInfo& info)
 	}
 
 	auto tsfn = std::make_shared<Napi::ThreadSafeFunction>(
-		Napi::ThreadSafeFunction::New(env, info[0].As<Napi::Function>(), "tidepool-xr-events", 0, 1));
+		Napi::ThreadSafeFunction::New(env, info[0].As<Napi::Function>(), "microlens-xr-events", 0, 1));
 
 	// NonBlockingCall (unbounded queue) so the OpenXR thread never waits on the JS thread.
 	bool started = xr::start([tsfn](const std::string& type, const std::string& message)
@@ -526,7 +526,7 @@ static Napi::Value SwipeStart(const Napi::CallbackInfo& info)
 	}
 
 	auto tsfn = std::make_shared<Napi::ThreadSafeFunction>(
-		Napi::ThreadSafeFunction::New(env, info[0].As<Napi::Function>(), "tidepool-swipe", 0, 1));
+		Napi::ThreadSafeFunction::New(env, info[0].As<Napi::Function>(), "microlens-swipe", 0, 1));
 	// Keeps no event loop alive by itself.
 	tsfn->Unref(env);
 	swipe::start([tsfn](const std::string& type, bool back, double progress)
@@ -569,7 +569,7 @@ static Napi::Value GlassEvents(const Napi::CallbackInfo& info)
 	}
 
 	auto tsfn = std::make_shared<Napi::ThreadSafeFunction>(
-		Napi::ThreadSafeFunction::New(env, info[0].As<Napi::Function>(), "tidepool-glass", 0, 1));
+		Napi::ThreadSafeFunction::New(env, info[0].As<Napi::Function>(), "microlens-glass", 0, 1));
 	tsfn->Unref(env);
 	pageview::setGlassHandler([tsfn](int index, const std::string& type, double x, double y)
 	{
@@ -739,4 +739,4 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	return exports;
 }
 
-NODE_API_MODULE(tidepool_xr, Init)
+NODE_API_MODULE(microlens_xr, Init)

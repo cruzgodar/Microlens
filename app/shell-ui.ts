@@ -3,7 +3,7 @@
 import type { GlassRect, ShellBridge, ShellInputEvent, ShellState } from "./shell-protocol";
 import { fieldTarget, FieldTarget, originOf } from "./url";
 
-const shell = (window as unknown as { tidepoolShell: ShellBridge }).tidepoolShell;
+const shell = (window as unknown as { microlensShell: ShellBridge }).microlensShell;
 
 function $<T extends HTMLElement>(id: string): T
 {
@@ -693,7 +693,7 @@ shell.onState((state: ShellState) =>
 		placeUrl();
 	}
 
-	document.title = state.title ? `${state.title} — Tidepool` : "Tidepool";
+	document.title = state.title ? `${state.title} — Microlens` : "Microlens";
 	back.disabled = !state.canGoBack;
 	forward.disabled = !state.canGoForward;
 	progress.hidden = !state.loading;
@@ -741,7 +741,7 @@ function syncGlass(): void
 	requestAnimationFrame(() =>
 	{
 		glassQueued = false;
-		sendGlass().catch((error: unknown) => console.error(`[tidepool] drawing the glass buttons failed: ${String(error)}`));
+		sendGlass().catch((error: unknown) => console.error(`[microlens] drawing the glass buttons failed: ${String(error)}`));
 	});
 }
 

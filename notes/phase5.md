@@ -21,7 +21,7 @@ The first shell (URL bar, stats, log, and a CPU-downscaled JPEG preview at up to
 - **Toolbar:** back, forward, reload, URL field (with recent URLs), and the headset session state. The menu adds ⌘L, ⌘R, ⌘[ / ⌘], ⌘E (Exit VR) and the page's developer tools (⌥⌘I).
 - **Removed:** the JPEG preview (`surfacePreview`), the stats line and log in the window (both still go to the terminal and the log file), the latency slider (`--pipeline-latency` remains), and the Enter VR / Auto Enter VR controls.
 - **Auto Enter VR** is now off by default; `--auto-enter` turns it on.
-- **Unchanged:** the URL rules (`host:port/...` becomes http) and the last and recent URLs in `tidepool-state.json`. Closing the window quits.
+- **Unchanged:** the URL rules (`host:port/...` becomes http) and the last and recent URLs in `microlens-state.json`. Closing the window quits.
 
 ## Dev mode
 
@@ -49,12 +49,12 @@ User: much better, but scrolling doesn't look like 120 fps, Exit VR does nothing
 
 ### Frame rate (measured with `--no-xr`, 90 Hz, CDP-driven)
 
-- **App Nap.** With the app in the background, the hidden page drops from 90 to 60 fps about 15 s after launch with no input at all. `powerSaveBlocker.start("prevent-app-suspension")` fixes it. This also matters in VR, when Tidepool's window is usually in the background.
+- **App Nap.** With the app in the background, the hidden page drops from 90 to 60 fps about 15 s after launch with no input at all. `powerSaveBlocker.start("prevent-app-suspension")` fixes it. This also matters in VR, when Microlens's window is usually in the background.
 - **Wheel scrolling pins the page at 60 fps.**
   - A single wheel event (Electron's `sendInputEvent`, or CDP on the page) leaves the page at 60 fps for good; mouse moves and clicks don't.
   - Setting the frame rate to another value and back restores it. It's now done 100 ms after the last wheel event.
   - During the scroll itself, frames stay near 60 (paints about 60/s with 113 wheel events/s). This holds even with the frame rate re-applied after every event, with `--disable-frame-rate-limit` (JavaScript-driven scrolling then runs at thousands of fps), and with any of these disabled: `WaitForLateScrollEvents`, `VSyncAlignedPresentationForScrolling`, `UseDisplayRefreshRateForTimer`, `HighFramerateRequestFromClient`, `ThrottleMainFrameTo60Hz`.
-  - It looks like a 60 Hz clock inside Chromium's offscreen scroll path, not something Tidepool controls. Unresolved.
+  - It looks like a 60 Hz clock inside Chromium's offscreen scroll path, not something Microlens controls. Unresolved.
 - Mandelbulb, scrolling at 120 Hz in the user's run: 30–60 paints/s. Some of that is the page's own cost at devicePixelRatio 2 (4x the pixels of the old 1x layout).
 
 ## Checkpoint 5.1 feedback, round 3 (2026-12-03)

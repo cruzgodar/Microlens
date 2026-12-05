@@ -1,4 +1,4 @@
-// Logs to the terminal and to logs/run-<timestamp>.txt (~/Library/Logs/tidepool/ in the packaged app).
+// Logs to the terminal and to logs/run-<timestamp>.txt (~/Library/Logs/microlens/ in the packaged app).
 import { app } from "electron";
 import fs from "node:fs";
 import path from "node:path";

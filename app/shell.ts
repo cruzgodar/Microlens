@@ -48,7 +48,7 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 		height: 840,
 		minWidth: 500, // the toolbar at its narrowest, with the headset status on two lines
 		minHeight: 320,
-		title: "Tidepool",
+		title: "Microlens",
 		useContentSize: true,
 		// A Safari-like toolbar: the traffic lights sit in it, and the native layers (the window's color, the page,
 		// the glass capsules) show through the web view. Electron draws the web view transparent only with vibrancy;
@@ -58,13 +58,13 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 		vibrancy: "titlebar",
 		visualEffectState: "followWindow",
 		// Automated tests open the window without taking focus.
-		show: !process.env.TIDEPOOL_INACTIVE,
+		show: !process.env.MICROLENS_INACTIVE,
 		webPreferences: {
 			contextIsolation: true,
 			preload: path.join(__dirname, "preload-shell.js"),
 			// Its own zoom map: the page is zoomed to the display's scale factor, and file:// pages share an origin
 			// with this one.
-			partition: "tidepool-shell",
+			partition: "microlens-shell",
 		},
 	});
 
@@ -90,7 +90,7 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 		event.returnValue = handlers.symbols();
 	});
 
-	if (process.env.TIDEPOOL_INACTIVE)
+	if (process.env.MICROLENS_INACTIVE)
 	{
 		win.showInactive();
 	}

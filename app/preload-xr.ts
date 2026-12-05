@@ -4,7 +4,7 @@ import { contextBridge, ipcRenderer, webFrame } from "electron";
 import pageScript from "../dist/xr-page.txt";
 import { bridgeKey, Channels, HapticMessage, MainWorldBridge, PinnedMessage, PortMessage, PROTOCOL_VERSION, ResizeMessage, SessionInfoReply, XrStateMessage } from "./protocol";
 
-// The document's scroll bars are Tidepool's own (drawn natively over the page, so they stay put while it
+// The document's scroll bars are Microlens's own (drawn natively over the page, so they stay put while it
 // rubber-bands); user CSS beats the page's, and isn't in its DOM.
 webFrame.insertCSS("html { scrollbar-width: none !important; }", { cssOrigin: "user" });
 
@@ -12,7 +12,7 @@ const reply: SessionInfoReply = ipcRenderer.sendSync(Channels.sessionInfo);
 
 if (reply.version !== PROTOCOL_VERSION || !reply.session)
 {
-	console.error(`[tidepool] preload: no session info (main protocol ${reply.version}, preload ${PROTOCOL_VERSION}); WebXR not installed`);
+	console.error(`[microlens] preload: no session info (main protocol ${reply.version}, preload ${PROTOCOL_VERSION}); WebXR not installed`);
 }
 
 else
@@ -23,7 +23,7 @@ else
 	{
 		if (message.version !== PROTOCOL_VERSION)
 		{
-			console.error(`[tidepool] preload: frame port protocol ${message.version}, expected ${PROTOCOL_VERSION}`);
+			console.error(`[microlens] preload: frame port protocol ${message.version}, expected ${PROTOCOL_VERSION}`);
 			return;
 		}
 
@@ -74,7 +74,7 @@ else
 	contextBridge.exposeInMainWorld(bridgeKey, bridge);
 	webFrame.executeJavaScript(pageScript).catch((error: unknown) =>
 	{
-		console.error(`[tidepool] preload: injecting IWER failed: ${String(error)}`);
+		console.error(`[microlens] preload: injecting IWER failed: ${String(error)}`);
 	});
 }
 

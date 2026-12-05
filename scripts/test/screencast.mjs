@@ -1,5 +1,5 @@
 // Records the toolbar's frames (Chromium's screencast over the DevTools protocol on 9333) for a while, as PNGs in
-// out/test/frames/, optionally running a test snippet (scripts/test/tidepool.sh run) once recording starts:
+// out/test/frames/, optionally running a test snippet (scripts/test/microlens.sh run) once recording starts:
 //   node scripts/test/screencast.mjs <ms> ['<snippet>']
 import { execFile } from "node:child_process";
 import fs from "node:fs";
@@ -32,7 +32,7 @@ ws.addEventListener("message", (message) =>
 send("Page.startScreencast", { format: "png", everyNthFrame: 1 });
 if (snippet)
 {
-	setTimeout(() => execFile("scripts/test/tidepool.sh", ["run", snippet]), 150);
+	setTimeout(() => execFile("scripts/test/microlens.sh", ["run", snippet]), 150);
 }
 
 setTimeout(() =>

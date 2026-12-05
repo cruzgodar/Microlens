@@ -2,6 +2,7 @@
 // the page is in VR), and once it reports the eye size (or says the headset isn't connected yet), renders the page
 // (--url=..., else the last URL, else test-pages/stereo-colors.html) in a hidden offscreen window shown in the browser
 // window's page area. --no-xr skips OpenXR (browser only, for working without the headset).
+import "./migrate";
 import { app, dialog, Menu, MenuItemConstructorOptions, nativeTheme, powerSaveBlocker, screen, WebContents } from "electron";
 import fs from "node:fs";
 import path from "node:path";
@@ -169,7 +170,7 @@ interface SavedState
 	eyeSize?: { width: number; height: number };
 }
 
-const statePath = path.join(app.getPath("userData"), "tidepool-state.json");
+const statePath = path.join(app.getPath("userData"), "microlens-state.json");
 
 function loadState(): SavedState
 {
@@ -270,7 +271,7 @@ const noXr = process.argv.includes("--no-xr");
 // Off by default: the page's own Enter VR button starts VR. --auto-enter clicks it after each load.
 const autoEnter = process.argv.includes("--auto-enter");
 
-const addonPath = path.join(__dirname, "..", "native", "build", "Release", "tidepool_xr.node");
+const addonPath = path.join(__dirname, "..", "native", "build", "Release", "microlens_xr.node");
 
 // The Khronos loader on macOS only reads /usr/local/share/openxr/1/active_runtime.json, but WiVRn registers
 // itself in ~/.config/openxr/1 (the Linux path), so without this the loader finds no runtime.
@@ -994,13 +995,13 @@ function openShell(): void
 	nativeTheme.on("updated", updateBackdrop);
 	glass = addon.setGlass([]);
 	log(`page view attached ${addon.pageViewPlacement()}, backing scale ${addon.pageViewScale()}, liquid glass ${glass ? "on" : "unavailable"}`);
-	if (process.env.TIDEPOOL_CAPTURE)
+	if (process.env.MICROLENS_CAPTURE)
 	{
 		// Debug: PNGs of the window every 2 s, as on screen (without the toolbar's web content, which is drawn
 		// out of process) and of the toolbar's web content.
 		setInterval(() =>
 		{
-			const file = process.env.TIDEPOOL_CAPTURE!;
+			const file = process.env.MICROLENS_CAPTURE!;
 			const error = addon.captureWindow(file);
 			if (error)
 			{
@@ -1038,7 +1039,7 @@ function openShell(): void
 
 	Menu.setApplicationMenu(buildMenu());
 
-	if (process.env.TIDEPOOL_TEST)
+	if (process.env.MICROLENS_TEST)
 	{
 		installTestHook({
 			testSendEvent: (event) => addon.testSendEvent(event),

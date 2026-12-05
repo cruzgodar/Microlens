@@ -1,4 +1,4 @@
-// Evaluates each argument in a test instance's main process (scripts/test/tidepool.sh run), with t = globalThis.tidepoolTest,
+// Evaluates each argument in a test instance's main process (scripts/test/microlens.sh run), with t = globalThis.microlensTest,
 // awaiting promises, and prints the results. Exits 1 on the first exception.
 const args = process.argv.slice(2);
 const quiet = args[0] === "--quiet";
@@ -33,7 +33,7 @@ function call(method, params)
 
 for (const snippet of snippets)
 {
-	const expression = `(async () => { const t = globalThis.tidepoolTest; if (!t) throw new Error("no test hook (TIDEPOOL_TEST)"); return await (${snippet}); })()`;
+	const expression = `(async () => { const t = globalThis.microlensTest; if (!t) throw new Error("no test hook (MICROLENS_TEST)"); return await (${snippet}); })()`;
 	const reply = await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
 	const result = reply.result;
 	if (!result || result.exceptionDetails)

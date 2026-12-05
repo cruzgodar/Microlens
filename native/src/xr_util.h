@@ -6,7 +6,7 @@
 
 #include <string>
 
-#define TIDEPOOL_ENUM_CASE(name, value) \
+#define MICROLENS_ENUM_CASE(name, value) \
 	case name: \
 		return #name;
 
@@ -14,7 +14,7 @@ inline std::string resultString(XrResult r)
 {
 	switch (r)
 	{
-		XR_LIST_ENUM_XrResult(TIDEPOOL_ENUM_CASE)
+		XR_LIST_ENUM_XrResult(MICROLENS_ENUM_CASE)
 		default:
 			return "XrResult(" + std::to_string(r) + ")";
 	}
@@ -24,7 +24,7 @@ inline std::string sessionStateString(XrSessionState s)
 {
 	switch (s)
 	{
-		XR_LIST_ENUM_XrSessionState(TIDEPOOL_ENUM_CASE)
+		XR_LIST_ENUM_XrSessionState(MICROLENS_ENUM_CASE)
 		default:
 			return "XrSessionState(" + std::to_string(s) + ")";
 	}

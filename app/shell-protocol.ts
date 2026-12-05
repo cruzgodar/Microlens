@@ -114,7 +114,7 @@ export interface ShellInputEvent
 	modifiers?: string[];
 }
 
-// What the shell's preload exposes as window.tidepoolShell.
+// What the shell's preload exposes as window.microlensShell.
 export interface ShellBridge
 {
 	navigate(url: string): void;

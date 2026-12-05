@@ -18,7 +18,7 @@ let height = eyeHeight;
 
 function log(message: string): void
 {
-	console.log(`[tidepool] ${message}`);
+	console.log(`[microlens] ${message}`);
 }
 
 // --- canvas: stretch the page's WebGL canvas over the window while a session runs ---
@@ -36,7 +36,7 @@ let canvasRestore: CanvasRestore | null = null;
 
 // Pages restyle their canvas (WILSON sets style.height and friends), which would shrink or move it and put the wrong
 // pixels in each eye. Author !important rules beat the page's inline styles.
-const canvasAttribute = "data-tidepool-xr";
+const canvasAttribute = "data-microlens-xr";
 const canvasStyle = document.createElement("style");
 canvasStyle.textContent = `canvas[${canvasAttribute}]
 {
@@ -57,7 +57,7 @@ function takeOverCanvas(canvas: HTMLCanvasElement): void
 		return;
 	}
 
-	const placeholder = document.createComment("tidepool canvas placeholder");
+	const placeholder = document.createComment("microlens canvas placeholder");
 	canvas.parentNode?.insertBefore(placeholder, canvas);
 	canvasRestore = { canvas, placeholder, width: canvas.width, height: canvas.height, style: canvas.getAttribute("style") ?? "" };
 
@@ -169,7 +169,7 @@ let swapchain: XRHostSwapchain | null = null;
 function applyRenderSize(pageScale: number, force = false): void
 {
 	const requested = pageScale > 0 ? pageScale : 1;
-	// The swapchain is max(1, Tidepool scale) times the recommended size.
+	// The swapchain is max(1, Microlens scale) times the recommended size.
 	const scale = Math.min(Math.max(1, bridge.renderScale), Math.max(0.1, requested * bridge.renderScale));
 	const eye = Math.round(eyeWidth * scale);
 	const newWidth = eye * 2;
@@ -187,7 +187,7 @@ function applyRenderSize(pageScale: number, force = false): void
 
 	width = newWidth;
 	height = newHeight;
-	log(`render size ${eye}x${height} per eye: ${Math.round(scale * 100)}% of ${eyeWidth}x${eyeHeight} (page scale ${requested}, Tidepool scale ${bridge.renderScale})`);
+	log(`render size ${eye}x${height} per eye: ${Math.round(scale * 100)}% of ${eyeWidth}x${eyeHeight} (page scale ${requested}, Microlens scale ${bridge.renderScale})`);
 	if (canvasRestore)
 	{
 		canvasRestore.canvas.width = width;
@@ -236,7 +236,7 @@ const backend: XRHostBackend = {
 
 	reportError(error: unknown, source: string): void
 	{
-		console.error(`[tidepool] IWER ${source} error:`, error);
+		console.error(`[microlens] IWER ${source} error:`, error);
 	},
 };
 
@@ -266,7 +266,7 @@ layerGlobal.XRWebGLLayer = class extends IwerLayer
 };
 
 // The shell's Exit VR button (main runs this in the page).
-Object.defineProperty(window, Symbol.for("tidepool.exitXR"), {
+Object.defineProperty(window, Symbol.for("microlens.exitXR"), {
 	value: () =>
 	{
 		const session = device.activeSession;
@@ -621,7 +621,7 @@ const requestSession = xr.requestSession.bind(xr);
 xr.requestSession = async (mode: XRSessionMode, init?: XRSessionInit) =>
 {
 	log(`requestSession(${mode}, ${JSON.stringify(init ?? {})})`);
-	// Rejected when VR can't start, after Tidepool's alert says why (nothing about the page has changed yet).
+	// Rejected when VR can't start, after Microlens's alert says why (nothing about the page has changed yet).
 	if (mode !== "inline" && !await bridge.prepareVr())
 	{
 		log(`requestSession(${mode}) rejected: the headset isn't ready`);

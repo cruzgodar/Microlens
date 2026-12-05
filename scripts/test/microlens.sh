@@ -1,9 +1,9 @@
 #!/bin/bash
-# Runs a dev Tidepool with the test hook (app/test-hook.ts) and drives it, without any macOS permissions:
+# Runs a dev Microlens with the test hook (app/test-hook.ts) and drives it, without any macOS permissions:
 #
-#   scripts/test/tidepool.sh start [Tidepool args]   start in the background (window not focused); --no-xr for no headset
-#   scripts/test/tidepool.sh run '<js>' ['<js>' …]   evaluate in the main process with t = the test API, in order
-#   scripts/test/tidepool.sh stop                    quit it
+#   scripts/test/microlens.sh start [Microlens args]   start in the background (window not focused); --no-xr for no headset
+#   scripts/test/microlens.sh run '<js>' ['<js>' …]   evaluate in the main process with t = the test API, in order
+#   scripts/test/microlens.sh stop                    quit it
 #
 # Examples:
 #   run 't.key("cmd+l")' 't.type("cruz")' 't.key("Enter")' 't.state()'
@@ -28,18 +28,18 @@ case "${1:-}" in
 		shift
 		if pgrep -f "$pattern" > /dev/null
 		then
-			echo "a test instance is already running (scripts/test/tidepool.sh stop)"
+			echo "a test instance is already running (scripts/test/microlens.sh stop)"
 			exit 1
 		fi
 
 		fnm use > /dev/null 2>&1 || true
-		TIDEPOOL_TEST=1 TIDEPOOL_INACTIVE=1 nohup npx electron --inspect=127.0.0.1:9229 . --remote-debugging-port=9333 "$@" > out/test/console.txt 2>&1 &
+		MICROLENS_TEST=1 MICROLENS_INACTIVE=1 nohup npx electron --inspect=127.0.0.1:9229 . --remote-debugging-port=9333 "$@" > out/test/console.txt 2>&1 &
 		fnm use 22 > /dev/null 2>&1 || true
 		for _ in $(seq 1 60)
 		do
-			if node scripts/test/tidepool-test.mjs --quiet 't.state().url' > /dev/null 2>&1
+			if node scripts/test/microlens-test.mjs --quiet 't.state().url' > /dev/null 2>&1
 			then
-				node scripts/test/tidepool-test.mjs 't.state()'
+				node scripts/test/microlens-test.mjs 't.state()'
 				exit 0
 			fi
 
@@ -52,7 +52,7 @@ case "${1:-}" in
 	run)
 		shift
 		fnm use 22 > /dev/null 2>&1 || true
-		exec node scripts/test/tidepool-test.mjs "$@"
+		exec node scripts/test/microlens-test.mjs "$@"
 		;;
 	stop)
 		pkill -TERM -f "$pattern" || echo "no test instance running"

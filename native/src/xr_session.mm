@@ -310,8 +310,8 @@ namespace
 		s.haveRefreshRate = haveRefresh;
 
 		XrInstanceCreateInfo info { XR_TYPE_INSTANCE_CREATE_INFO };
-		strncpy(info.applicationInfo.applicationName, "tidepool", XR_MAX_APPLICATION_NAME_SIZE);
-		strncpy(info.applicationInfo.engineName, "tidepool", XR_MAX_ENGINE_NAME_SIZE);
+		strncpy(info.applicationInfo.applicationName, "microlens", XR_MAX_APPLICATION_NAME_SIZE);
+		strncpy(info.applicationInfo.engineName, "microlens", XR_MAX_ENGINE_NAME_SIZE);
 		info.applicationInfo.applicationVersion = 1;
 		info.applicationInfo.apiVersion = XR_API_VERSION_1_1;
 		info.enabledExtensionCount = (uint32_t)extensions.size();
@@ -709,7 +709,7 @@ namespace
 					s.sessionRunning = false;
 				}
 
-				// Ended by Tidepool (the page left VR) or by the runtime (e.g. quit from the headset): either way the
+				// Ended by Microlens (the page left VR) or by the runtime (e.g. quit from the headset): either way the
 				// app keeps running, and in the second case the page is asked to leave VR.
 				else if (e->state == XR_SESSION_STATE_EXITING || e->state == XR_SESSION_STATE_LOSS_PENDING)
 				{
@@ -1555,12 +1555,12 @@ namespace
 	// held from before would be talking to the old one.
 	bool connect(Session& s)
 	{
-		// Debug: TIDEPOOL_DEBUG_HEADSET_AFTER=N acts as if the headset connects N s after the thread starts.
+		// Debug: MICROLENS_DEBUG_HEADSET_AFTER=N acts as if the headset connects N s after the thread starts.
 		static Clock::time_point started = Clock::now();
-		static const char* after = getenv("TIDEPOOL_DEBUG_HEADSET_AFTER");
+		static const char* after = getenv("MICROLENS_DEBUG_HEADSET_AFTER");
 		if (after && Clock::now() - started < std::chrono::duration<double>(atof(after)))
 		{
-			setError("xrCreateInstance: XR_ERROR_RUNTIME_UNAVAILABLE (TIDEPOOL_DEBUG_HEADSET_AFTER)");
+			setError("xrCreateInstance: XR_ERROR_RUNTIME_UNAVAILABLE (MICROLENS_DEBUG_HEADSET_AFTER)");
 			return false;
 		}
 

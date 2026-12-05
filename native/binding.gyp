@@ -4,7 +4,7 @@
 	},
 	"targets": [
 		{
-			"target_name": "tidepool_xr",
+			"target_name": "microlens_xr",
 			"sources": [
 				"src/addon.mm",
 				"src/xr_session.mm",

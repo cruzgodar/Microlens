@@ -1,5 +1,5 @@
-// Test hook (TIDEPOOL_TEST=1): globalThis.tidepoolTest in the main process, for driving a dev instance through Node's
-// inspector (scripts/test/tidepool-test.mjs). Input is made inside the app as native events, so it takes the same path
+// Test hook (MICROLENS_TEST=1): globalThis.microlensTest in the main process, for driving a dev instance through Node's
+// inspector (scripts/test/microlens-test.mjs). Input is made inside the app as native events, so it takes the same path
 // as real input (menus, key equivalents, Chromium, scroll monitors) without any permission to post system events.
 import { app, BrowserWindow, Menu, MenuItem, nativeImage } from "electron";
 import fs from "node:fs";
@@ -338,7 +338,7 @@ export function installTestHook(deps: TestDeps): void
 
 			const file = options.path ?? path.join(__dirname, "..", "out", "test", "snapshot.png");
 			fs.mkdirSync(path.dirname(file), { recursive: true });
-			const nativeFile = path.join(os.tmpdir(), `tidepool-native-${process.pid}.png`);
+			const nativeFile = path.join(os.tmpdir(), `microlens-native-${process.pid}.png`);
 			const error = deps.captureWindow(nativeFile);
 			if (error)
 			{
@@ -394,6 +394,6 @@ export function installTestHook(deps: TestDeps): void
 		},
 	};
 
-	(globalThis as unknown as { tidepoolTest: typeof api }).tidepoolTest = api;
-	log("TIDEPOOL_TEST: test hook on (globalThis.tidepoolTest)");
+	(globalThis as unknown as { microlensTest: typeof api }).microlensTest = api;
+	log("MICROLENS_TEST: test hook on (globalThis.microlensTest)");
 }

@@ -2,7 +2,7 @@
 
 ## 4.1 OpenXR actions (`native/src/input.mm`)
 
-- One action set `tidepool` with subaction paths `/user/hand/left` and `/user/hand/right`.
+- One action set `microlens` with subaction paths `/user/hand/left` and `/user/hand/right`.
 - Actions: grip and aim poses, trigger (float) and trigger touch, squeeze (float), thumbstick (vector2), thumbstick click and touch, A/X and B/Y (lower/upper button) click and touch, thumbrest touch, left menu, and a vibration output.
 - Suggested bindings for `/interaction_profiles/oculus/touch_controller` only. The right system button is reserved by the runtime, so it isn't bound.
 - Action sets are attached right after the reference spaces are created, before the session begins and before the first `xrSyncActions`.
@@ -27,7 +27,7 @@
 
 ## 4.4 Haptics
 
-- IWER calls `onHaptic(handedness, intensity, durationMs)`. This goes from the bridge's `haptic()` over the `tidepool:haptic` IPC channel to `addon.applyHaptic()`, into a queue (capped at 32), and the OpenXR thread calls `xrApplyHapticFeedback` at the next frame.
+- IWER calls `onHaptic(handedness, intensity, durationMs)`. This goes from the bridge's `haptic()` over the `microlens:haptic` IPC channel to `addon.applyHaptic()`, into a queue (capped at 32), and the OpenXR thread calls `xrApplyHapticFeedback` at the next frame.
 
 ## Test page
 
@@ -95,7 +95,7 @@ Changes:
 
 - **Resolution scale.**
   - The page's `framebufferScaleFactor` is honored, including mid-session: `XRWebGLLayer` is wrapped to resize IWER's shared swapchain description before each new layer copies it, so WILSON's "VR Quality" slider works.
-  - `--resolution-scale=N` multiplies it (clamped to 0.1..1). The window follows over a `tidepool:resize` IPC message.
+  - `--resolution-scale=N` multiplies it (clamped to 0.1..1). The window follows over a `microlens:resize` IPC message.
   - The addon copies each half at its real size and submits that as the projection view's `imageRect`, so the compositor scales it up with no extra resample.
 - **Backpressure.** Tags are also read when a paint arrives (`surfacePush`), so a frame painted since the last acquire counts already. The default cap is now 2 (one rendering, one queued), which cuts GPU-bound latency from 3 frames to 2.
 

@@ -57,7 +57,7 @@ IWER 2.9 has a **host mode** (`iwer/host` entry point, `XRDeviceOptions.host: XR
 ## Phase 3.1 implementation
 
 - `app/xr-page.ts` is bundled (esbuild IIFE, `dist/xr-page.txt`) into the preload as text; the preload
-  (`app/preload-xr.ts`, sandboxed, context-isolated) exposes `window.__tidepool` with `contextBridge` and runs the
+  (`app/preload-xr.ts`, sandboxed, context-isolated) exposes `window.__microlens` with `contextBridge` and runs the
   bundle with `webFrame.executeJavaScript`. Logged order: it runs at `readyState` "loading" with 0 page scripts in
   the DOM, i.e. before page scripts. (`executeInMainWorld` would need `eval` of the bundle, which a page CSP can
   block.)
@@ -72,7 +72,7 @@ IWER 2.9 has a **host mode** (`iwer/host` entry point, `XRDeviceOptions.host: XR
 - `beginSwapchain` answers 4952 × 2594, `arraySize` 1, 90 Hz, no stage (for now). With a LOCAL base, IWER puts
   `local-floor` at its assumed 1.6 m eye height.
 - Temporary driver: window rAF calls `runHostFrame` with a fixed pose (eyes at ±0.032 m, ±45° FOV).
-- `requestSession` is wrapped to log and report start/end to main (`tidepool:xr-state`). Main clicks the page's
+- `requestSession` is wrapped to log and report start/end to main (`microlens:xr-state`). Main clicks the page's
   Enter VR control via `executeJavaScript(..., true)` (retrying for 15 s; `--no-auto-enter` disables).
 - Messages are typed in `app/protocol.ts` (version 1); main logs each IPC channel's first message.
 - Supported: WebGL2 and WebGL1 canvases (`HTMLCanvasElement`); not yet: `OffscreenCanvas`, WebXR Layers.
@@ -88,7 +88,7 @@ the composited surface found the cube's yellow face (242, 217, 77) at the center
   `aheadMs` uses `XR_KHR_convert_timespec_time` (now enabled) to put the target time on the page's
   `performance.now()` clock.
 - Transport: TSFN → Electron main → `MessageChannelMain` port (requested by the preload at every page load) →
-  preload → `window.__tidepool.onFrame` in the main world. Each message runs one `device.runHostFrame` with
+  preload → `window.__microlens.onFrame` in the main world. Each message runs one `device.runHostFrame` with
   `baseIsStage = true`, so `local-floor` sits on the real floor (STAGE is 1.6 m below LOCAL here).
 - `pipelineLatency` defaults to 2 periods (`--pipeline-latency=N`; `addon.setPipelineLatency`). The shell slider
   comes in Phase 5.
@@ -141,8 +141,8 @@ About half the time, putting the headset on crashed WiVRn.app (6 crash reports o
 presence changed to true`, ~0.2 s later `Network exception: Error on control socket, Session paused`, then `No
 OpenXR client connected, exiting`. So: the headset's USB (adb reverse) control connection drops as it wakes; if no
 OpenXR app is connected the server exits; the dashboard then reads stdout from the exited server's QProcess and
-crashes. With Tidepool running, the same drop only pauses the session and it reconnects (21:16). Related to the
-fork's own TODO about USB control-socket drops. Workaround: start Tidepool before putting the headset on.
+crashes. With Microlens running, the same drop only pauses the session and it reconnects (21:16). Related to the
+fork's own TODO about USB control-socket drops. Workaround: start Microlens before putting the headset on.
 
 **Deferred (user, 2026-12-01)**: revisit the WiVRn crash after the main phases (through Phase 6) are done.
 
@@ -181,7 +181,7 @@ User: as bad or worse; `untagged 91`, tag pixels all (24,24,24). Reproduced offl
   corners returned page elements. Cause: the site's CSS gives applet canvases rounded corners (`border-radius`,
   e.g. `.medium-canvas canvas { border-top-left-radius: ... }`), which clipped the corner where the tag lives. (The
   P3 color space fix was still needed: WILSON's canvases are display-p3.)
-- Fix: the taken-over canvas gets an injected stylesheet, keyed by a `data-tidepool-xr` attribute, with
+- Fix: the taken-over canvas gets an injected stylesheet, keyed by a `data-microlens-xr` attribute, with
   `!important` rules for position/size/transform/clipping including `border-radius: 0`, `clip-path`, `mask`,
   `box-shadow`, `outline`, plus a per-frame check that puts back the canvas size, parent and attribute if the page
   changes them (logged up to 5 times).

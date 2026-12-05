@@ -1,5 +1,5 @@
 // Whether the headset is connected to WiVRn's server, read from the server over WiVRn's own D-Bus bus (the one its
-// dashboard uses, at $TMPDIR/wivrn/dbus-<pid>). Unlike an OpenXR instance, asking doesn't make Tidepool a WiVRn client.
+// dashboard uses, at $TMPDIR/wivrn/dbus-<pid>). Unlike an OpenXR instance, asking doesn't make Microlens a WiVRn client.
 // A minimal D-Bus client: EXTERNAL auth, Hello, then Properties.Get of io.github.wivrn.Server.HeadsetConnected.
 import fs from "node:fs";
 import net from "node:net";

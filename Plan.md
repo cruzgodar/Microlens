@@ -82,7 +82,7 @@ Solid arrows carry frames, zero-copy as an IOSurface until WiVRn encodes them; t
 **Repo layout**
 
 ```
-tidepool/
+microlens/
   package.json
   app/
     main.ts              Electron main: windows, IPC, addon owner

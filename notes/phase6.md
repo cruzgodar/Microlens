@@ -17,7 +17,7 @@ jitters" from Checkpoint 3.4.
 
 - New timing log line each second: pose-to-paint delay (avg, max, how many over one period) and the pacing state.
 - **Waiting for the expected paint** (OpenXR thread blocks up to a few ms for it) works when the phase is
-  favorable, but fights WiVRn's frame pacing otherwise: a longer frame makes WiVRn wake Tidepool earlier, so the paint
+  favorable, but fights WiVRn's frame pacing otherwise: a longer frame makes WiVRn wake Microlens earlier, so the paint
   is even later relative to the pose (xrWaitFrame fell from 6 to 1.7 ms, pose to paint grew to 13 ms, 90 missed/s).
 - **Restarting Chromium's frame clock** with `setFrameRate` at a chosen phase doesn't help: pose to paint never goes
   below about one period, because Chromium paints the frame after the one it renders in. Reverted.
@@ -73,7 +73,7 @@ Passing it on the command line still works for VR-only sessions.
 
 - One run (08:19, default settings) stalled after Enter VR: the page painted once at the VR size and then stopped (0.1
   paints/s). Not reproduced in ~15 other runs; cause unknown.
-- 08:39: the headset dropped off USB (session went to SYNCHRONIZED, `adb devices` empty). When Tidepool quit, the
+- 08:39: the headset dropped off USB (session went to SYNCHRONIZED, `adb devices` empty). When Microlens quit, the
   WiVRn dashboard crashed the known way (`QProcess::readAllStandardOutput`, see phase3.md).
 
 ## Checkpoint 6.1 feedback (2026-12-03): "still substantial side-to-side jitter"
@@ -112,23 +112,23 @@ Passing it on the command line still works for VR-only sessions.
 
 ## Round 4 (2026-12-03): "all three jitter equally" (test scene, pose-cube, mandelbulb)
 
-- The native test scene jitters too, so the cause is downstream of Tidepool. **WiVRn's server log**
+- The native test scene jitters too, so the cause is downstream of Microlens. **WiVRn's server log**
   (~/Library/Logs/WiVRn/wivrn-server.log) shows it: VideoToolbox HEVC 10-bit, 2 streams of 2176x2304, encode p50 ~12 ms
-  per frame even for pose-cube (1.3 Mbit/s), so it encodes only **74–77 frames/s** of the 120 Tidepool submits.
+  per frame even for pose-cube (1.3 Mbit/s), so it encodes only **74–77 frames/s** of the 120 Microlens submits.
   Its headset stats agree: "repeated 458, skipped 23" per 10 s (~46 repeated frames/s). The headset reprojects
   repeats for rotation only, so moving side to side jitters in every app.
 - Head prediction (new log line) while moving ~6 mm/frame: position error avg 5–7 mm (mostly lag), changing by avg
   ~0.6 mm, max ~2.4 mm frame to frame; small next to a repeated frame's 6 mm.
 - `--refresh-rate` is reset by the headset when it reconnects (e.g. put on: WiVRn logged "Session paused" then
-  "Headset connected" and the rate went 90 → 72 → 120). Now Tidepool checks once a second and asks again while the
+  "Headset connected" and the rate went 90 → 72 → 120). Now Microlens checks once a second and asks again while the
   rate differs. At 72 Hz the frame budget (13.9 ms) covers the ~12 ms encode.
-- WiVRn also logs "request refresh rate: 0Hz" every 10 s while no app is running; not from Tidepool.
+- WiVRn also logs "request refresh rate: 0Hz" every 10 s while no app is running; not from Microlens.
 
 ## Round 5 (2026-12-03): `--refresh-rate=72` "makes the jitter worse"
 
 - Run run-20261203-120022: the headset did switch to 72 Hz (after bouncing to 120 when put on), but WiVRn still
   encoded only **63 fps** (stream 0 encode p50 12.4 ms; stream 1 p95 18 ms at ~99 Mbit/s) and repeated 132 frames
-  per 10 s, skipped 44, showed 27 late. Tidepool's page also painted only ~60/s at 72 Hz (11–14 stale frames/s,
+  per 10 s, skipped 44, showed 27 late. Microlens's page also painted only ~60/s at 72 Hz (11–14 stale frames/s,
   pose to paint ~14 ms, about one period). Fewer repeats than at 120 Hz, but each is a longer, bigger jump (~9 mm
   at 72 Hz vs ~6 mm at 120), on top of the lower frame rate.
 - **The encoder slowdown began with the user's WiVRn settings change on 2026-12-02 ~19:45** (phase4.md "120 Hz":
@@ -145,7 +145,7 @@ Passing it on the command line still works for VR-only sessions.
 - At 100% WiVRn recommends 2064x2162 per eye (about the panel's pixel count) and streams 1472x1536 per eye; encode
   p50 3.3 ms instead of 12. Pixelated because the lens warp stretches the center over more panel pixels than it
   renders, the image is resampled several times on the way, and the raymarched page has no antialiasing.
-- Tidepool `--resolution-scale=1.5` with WiVRn at 100%: "perfectly sharp with no jitter". WiVRn sizes its stream
+- Microlens `--resolution-scale=1.5` with WiVRn at 100%: "perfectly sharp with no jitter". WiVRn sizes its stream
   when the headset connects, so supersampling in the page doesn't raise its encode cost. **Now the default.**
 - The swapchain scale is now capped so the page's side-by-side canvas stays under Chromium's 2^25 px WebGL limit
   (at WiVRn's 150%, 3096x3243 per eye, 1.5 becomes 1.29), logged when lowered; the page gets the capped value.
@@ -199,19 +199,19 @@ Standalone test (Electron 45.5, 6192x3243 WebGL2 canvas, `preserveDrawingBuffer:
 Defaults at sign-off: frame pacing auto, pipeline latency 0, resolution scale 1.5 (with WiVRn's render resolution
 at 100%), refresh rate left to the headset.
 
-# Tidepool.app (2026-12-03)
+# Microlens.app (2026-12-03)
 
-- `scripts/package.sh` (`npm run package`) builds `out/Tidepool-darwin-arm64/Tidepool.app` with
-  @electron/packager 20.3.0: arm64, bundle id `local.tidepool`, ad-hoc signed (this Mac only; no Developer ID or
+- `scripts/package.sh` (`npm run package`) builds `out/Microlens-darwin-arm64/Microlens.app` with
+  @electron/packager 20.3.0: arm64, bundle id `local.microlens`, ad-hoc signed (this Mac only; no Developer ID or
   notarization, which Plan.md leaves out). Default Electron icon.
 - Contents: dist bundles, app/shell.html, test-pages, and the addon with its OpenXR loader, unpacked beside the
   asar (the addon now finds the loader by `@loader_path`; the build copies it next to the addon). No node_modules:
   esbuild bundles every dependency. 254 MB, almost all Electron.
-- What run.sh did before Tidepool starts (WiVRn running, adb reverse, start the headset's WiVRn client) is now in
+- What run.sh did before Microlens starts (WiVRn running, adb reverse, start the headset's WiVRn client) is now in
   the app (app/headset.ts), so the double-clicked app does it too; adb is also looked for in /opt/homebrew/bin,
   /usr/local/bin and the Android SDK, since Finder gives apps a minimal PATH. None of it is fatal (WiVRn can use
   Wi-Fi). run.sh now only checks the build and starts Electron.
-- The packaged app logs to ~/Library/Logs/tidepool/; runs from the source tree still log to logs/.
+- The packaged app logs to ~/Library/Logs/microlens/; runs from the source tree still log to logs/.
 - Tested by launching the app's binary with a Finder-like environment (`env -i`, minimal PATH): adb found, addon
   loaded, pose-cube entered VR at 120 paints/s, clean quit.
 
@@ -225,11 +225,11 @@ at 100%), refresh rate left to the headset.
   side-by-side paint; the layer showed a 3096x3242 surface holding only the left half, at 477x500 centered in an
   800x500 area; browse mode unchanged. Not yet checked in a real VR session (paint rate cost of the extra copy).
 
-# One-eye glitch: paints copied into Tidepool's own surfaces (2026-12-04)
+# One-eye glitch: paints copied into Microlens's own surfaces (2026-12-04)
 
 - Report: very rarely, a single jarring frame in one eye (once in a session, on the menger sponge). Nothing showed
   in that run's log.
-- Likely cause: Tidepool kept Chromium's IOSurfaces after releasing their textures, but Chromium may draw a later
+- Likely cause: Microlens kept Chromium's IOSurfaces after releasing their textures, but Chromium may draw a later
   frame into a released surface. If that happened between the left and right eye copies (or while a stale surface
   was being reused for a slow frame), one eye would get a different frame.
 - Fix: each paint is blitted on the GPU into one of up to 8 owned surfaces, and Electron's texture is held until the
@@ -248,7 +248,7 @@ at 100%), refresh rate left to the headset.
   leaves (one per page VR session). Without one the headset stays in WiVRn's lobby (with its passthrough).
 - The eye size comes from the view configuration at startup, so the page loads at once; the refresh rate starts at
   --refresh-rate or 90 Hz and is corrected by a "refresh" event once a session reports its display period.
-- A session the runtime ends (quit from the headset, session loss) no longer quits Tidepool: the page is asked to
+- A session the runtime ends (quit from the headset, session loss) no longer quits Microlens: the page is asked to
   exit VR. Only losing the instance quits.
 - Until the page's first tagged frame (or 2 s for a page that can't be tagged), no layer is submitted, so the 2D
   page at its browsing size never reaches the headset.
@@ -258,16 +258,16 @@ at 100%), refresh rate left to the headset.
   session; Enter VR created one (first page frame 90 ms later, 120 fps, frames matched to their poses); exit
   destroyed it; Enter VR again created a new one; quit ended it and destroyed the instance cleanly.
 - First real use: Enter VR did nothing. When the headset woke, WiVRn's control connection dropped and its server
-  exited ("No OpenXR client connected, exiting") although Tidepool's instance was connected: WiVRn only counts
-  apps with a session. The server restarted and the headset reconnected to it, but Tidepool's instance still
+  exited ("No OpenXR client connected, exiting") although Microlens's instance was connected: WiVRn only counts
+  apps with a session. The server restarted and the headset reconnected to it, but Microlens's instance still
   pointed at the old server, so every xrCreateSession failed with XR_ERROR_RUNTIME_FAILURE (and the dashboard
   crashed three times along the way, the known crash from notes/phase3.md).
 - So the instance is now per VR session too: one at startup only for the eye size, then each Enter VR connects
   (instance, system, session; ~35 ms), retrying every 0.5 s for up to 20 s while WiVRn's server restarts or the
   headset reconnects, and Exit VR disconnects. If the server isn't running at Enter VR (the dashboard crashed),
   the app starts WiVRn again. Losing the instance mid-session also only takes the page out of VR now.
-- The old "start Tidepool before putting the headset on" workaround no longer applies: between VR sessions
-  WiVRn's server will exit on headset wakes regardless, and Tidepool reconnects to the new one.
+- The old "start Microlens before putting the headset on" workaround no longer applies: between VR sessions
+  WiVRn's server will exit on headset wakes regardless, and Microlens reconnects to the new one.
 - Not yet checked: the lobby's passthrough between sessions; the retry path against a real server restart.
 
 # Bad poses under GPU load; mirror crop (2026-12-04)
@@ -283,7 +283,7 @@ at 100%), refresh rate left to the headset.
   --debug-fake-views: 12.7 paints/s, frame age mean 23 max 31 frames, none too old after the fix.
 - Latency under load: pose to paint 160 ms at 2 frames in flight; --max-frames-in-flight=1 halves it (81 ms) but
   paints 15% fewer frames (10.8/s). Default left at 2.
-- Flickers: nothing in Tidepool's log (no black frames, no copy fallbacks; a few dropped frames under load). WiVRn's
+- Flickers: nothing in Microlens's log (no black frames, no copy fallbacks; a few dropped frames under load). WiVRn's
   log for the heavy stretches shows the headset decoding slowly (p95 up to 37 ms, bitrate up to 145 Mbit/s) and
   repeating or skipping hundreds of frames per 10 s (once 1085 repeated, 921 skipped). Each eye is its own video
   stream, so a frame skipped in one stream and not the other would show in one eye only. The mis-posed frames
@@ -292,28 +292,28 @@ at 100%), refresh rate left to the headset.
 
 ## Safari-style toolbar, and starting without the headset
 
-- **No headset at startup.** WiVRn refuses `xrCreateInstance` with `XR_ERROR_RUNTIME_UNAVAILABLE` while the headset isn't connected, and Tidepool used to quit on that. Now the OpenXR thread keeps running: it emits `headset` (`connected` / `unavailable`), and while unavailable it looks for the headset every 2 s, quietly. A failed attempt costs little and WiVRn doesn't log it; a successful one shows in WiVRn's log as a client, so it isn't repeated once connected. The page opens at the last eye size seen (saved in `tidepool-state.json`). Entering VR, or clicking the status capsule, while the headset is unavailable runs `prepareHeadset()` again, which starts WiVRn's server and, over USB, the headset's client. The window now opens before WiVRn is started. `TIDEPOOL_DEBUG_HEADSET_AFTER=N` fakes a headset that connects N s after launch.
+- **No headset at startup.** WiVRn refuses `xrCreateInstance` with `XR_ERROR_RUNTIME_UNAVAILABLE` while the headset isn't connected, and Microlens used to quit on that. Now the OpenXR thread keeps running: it emits `headset` (`connected` / `unavailable`), and while unavailable it looks for the headset every 2 s, quietly. A failed attempt costs little and WiVRn doesn't log it; a successful one shows in WiVRn's log as a client, so it isn't repeated once connected. The page opens at the last eye size seen (saved in `microlens-state.json`). Entering VR, or clicking the status capsule, while the headset is unavailable runs `prepareHeadset()` again, which starts WiVRn's server and, over USB, the headset's client. The window now opens before WiVRn is started. `MICROLENS_DEBUG_HEADSET_AFTER=N` fakes a headset that connects N s after launch.
 - **The toolbar vanished in VR.** The page layer never clipped. Since macOS 14, `NSView.clipsToBounds` defaults to off, and it resets the hosted layer's `masksToBounds`. Once the VR mirror filled the area (center-cropped), it spilled over the toolbar. Fixed with `clipsToBounds = YES`.
 - **Toolbar.** `titleBarStyle: "hidden"` puts the traffic lights in the 52 pt toolbar; the shell's web view is transparent over the window's background. Native `NSGlassEffectView`s (macOS 26) sit behind each capsule, with frames sent from the shell (`setGlass`). Layer order, bottom to top: window background, page layer, glass, then `ViewsCompositorSuperview` (where Chromium actually draws) and `WebContentsViewCocoa` (which takes the events). Both native layers must go under the compositor view, not just under the web contents view. With the page layer under the web view, HTML popups such as the URL suggestions draw over the page.
 - **URL field.** Suggestions are a custom list drawn over the page; the `<datalist>` and its arrow are gone. The first match is selected, and Enter goes to it. After a deletion nothing is selected, so Enter goes to what's typed. ↑/↓ move the selection. URLs that fail to load are dropped from the recent list. Unfocused, the field shows only the site, centered.
-- **Seeing the window.** `TIDEPOOL_CAPTURE=path.png` writes the window as on screen every 2 s (an app may capture its own window without the Screen Recording permission, via `CGWindowListCreateImage` found with dlsym). It also writes the toolbar's web content as `path-web.png`. The window capture lacks Chromium's content, which is drawn out of process (`CALayerHost`), so composite the two images to see the whole window.
+- **Seeing the window.** `MICROLENS_CAPTURE=path.png` writes the window as on screen every 2 s (an app may capture its own window without the Screen Recording permission, via `CGWindowListCreateImage` found with dlsym). It also writes the toolbar's web content as `path-web.png`. The window capture lacks Chromium's content, which is drawn out of process (`CALayerHost`), so composite the two images to see the whole window.
 
 # Matching Safari's toolbar; shortcuts, inline completion, swipes (2026-12-04)
 
 - **Measured against a Safari screenshot** (same window size and scale). Safari's toolbar is opaque `#181818` in dark mode, not a material. The glass over it then matches Safari's exactly (capsule fill 43 on 24, the same rims), so `vibrancy` is gone and the window's `backgroundColor` follows the theme (`#f7f7f7` in light mode is a guess). Back/forward: a 73 × 36 pt capsule, two 36 pt buttons, a 1 × 20 pt hairline at 25% white, white chevrons 14 pt tall with a 1.6 stroke, and 28 pt hover circles. The URL capsule is 36 pt glass holding a 30 pt glass field inset 3 pt, up to 460 pt wide. Glass on glass comes out lighter than Safari's field, so the field is shaded 14% black.
 - **⌘R, ⌘L, ⌘W, ⌘Q were swallowed** while the page area had focus. Chromium sends key equivalents to the renderer first and passes them to the menu only if unhandled, and the page area's keydown handler called `preventDefault` on everything. Menu shortcuts (⌘ with a menu key, or ⌘⌥) are now left alone; other ⌘ keys still go to the page. CDP-dispatched keys never reach the menu (no `NSEvent`), so this can only be tested by hand.
 - **URL field.** A click into the field selects all of it. Focusing slides the site from the center to where it sits in the full URL (a `text-indent` transition, measured with a canvas), and back on blur. The blue ring is an `outline` that closes in from 6 px outside. The selected suggestion's completion shows after the caret, selected, when it starts with what's typed.
-- **Two-finger swipes** (`native/src/swipe.mm`). A local scroll-event monitor watches trackpad gestures over the page layer. If one starts out clearly horizontal toward an edge the page is scrolled to, and there's history that way, it hands the gesture to `-[NSEvent trackSwipeEventWithOptions:…]` (as WebKit does), which supplies the thresholds, momentum and spring. Navigation happens when the fingers lift past the threshold (`NSEventPhaseEnded`). The page's preload reports whether the scrollers under the mouse, and the document, are at their left and right edges (`tidepool:pinned`). The shell shows an arrow that follows the gesture. Synthetic scroll events posted from a script never reach the window, so swipes are untested here.
+- **Two-finger swipes** (`native/src/swipe.mm`). A local scroll-event monitor watches trackpad gestures over the page layer. If one starts out clearly horizontal toward an edge the page is scrolled to, and there's history that way, it hands the gesture to `-[NSEvent trackSwipeEventWithOptions:…]` (as WebKit does), which supplies the thresholds, momentum and spring. Navigation happens when the fingers lift past the threshold (`NSEventPhaseEnded`). The page's preload reports whether the scrollers under the mouse, and the document, are at their left and right edges (`microlens:pinned`). The shell shows an arrow that follows the gesture. Synthetic scroll events posted from a script never reach the window, so swipes are untested here.
 
 # Test harness (2026-12-04)
 
-`scripts/test/tidepool.sh start|run|stop` drives a dev instance without any macOS permissions (see the script's header for examples). `start` runs Tidepool with `TIDEPOOL_TEST=1` (which installs `globalThis.tidepoolTest`, from `app/test-hook.ts`), Node's inspector on 127.0.0.1:9229, and the DevTools protocol on 127.0.0.1:9333. The window opens without taking focus. `run '<js>' …` evaluates each snippet in the main process with `t` = the test API.
+`scripts/test/microlens.sh start|run|stop` drives a dev instance without any macOS permissions (see the script's header for examples). `start` runs Microlens with `MICROLENS_TEST=1` (which installs `globalThis.microlensTest`, from `app/test-hook.ts`), Node's inspector on 127.0.0.1:9229, and the DevTools protocol on 127.0.0.1:9333. The window opens without taking focus. `run '<js>' …` evaluates each snippet in the main process with `t` = the test API.
 
 - **Input is native.** Posting system events (`CGEventPost`) needs the Accessibility permission and is silently dropped without it. An app may hand events to itself, though. `testSendEvent` (`native/src/test_input.mm`) makes `NSEvent`s and dispatches them as AppKit does: key equivalents go to the window, then the menu, then a plain key down; mouse events go to the window; scrolls go through `NSApp` so local monitors see them, and are queued with `postEvent:` when gesture tracking needs them. So ⌘ shortcuts reach the menu and swipes reach `trackSwipeEvent`, unlike CDP's `Input.dispatch*`, which skips AppKit.
 - **Scroll events need a window.** `+[NSEvent eventWithCGEvent:]` gives a scroll no window unless the CGEvent's window field (51) is set. Its `locationInWindow` then comes from a separate window location, set with the private `CGEventSetWindowLocation` (looked up with dlsym). NSEvent's scroll deltas are the reverse of DOM wheel deltas; `t.scroll` takes DOM-style deltas.
 - **Swipes are measured in AppKit's own units**, not scroll pixels: 1200 px of synthetic scroll reached 0.06 of a swipe, 6000 px 0.30, which committed. `t.swipe` uses 8000. A swipe also needs main-thread time between its events: a snapshot taken mid-gesture stalls it, and it's cancelled.
 - **`t.snapshot()`** composites the window capture (native layers, without the shadow) with `capturePage` of the toolbar. The web view is opaque in the window's background color, so pixels matching that color show the native layers. `capturePage` returns one representation, labeled 1x but at full pixel size.
-- `t.focus()` activates the app and takes focus from the user, so it's only for bugs that need a key window, and only with their OK. `TIDEPOOL_TEST_DEBUG=1` logs each injected event (with its window and location) to `out/test/console.txt`.
+- `t.focus()` activates the app and takes focus from the user, so it's only for bugs that need a key window, and only with their OK. `MICROLENS_TEST_DEBUG=1` logs each injected event (with its window and location) to `out/test/console.txt`.
 
 # Page and glass hidden; favicon, ⌘←/⌘→ (2026-12-04)
 
@@ -321,14 +321,14 @@ at 100%), refresh rate left to the headset.
 - **Favicon.** `page-favicon-updated` gives the icon's URL. The shell shows it before the centered site (the field's left padding grows by its width plus a gap, so the pair stays centered), and hides it while focused or when it fails to load. The shell's CSP allows remote images.
 - **Focus slide.** The text now starts the slide where its left edge was. The focused text drops `https://` (and a bare host's slash) as Chrome does, so the site doesn't jump; Enter on that unchanged text goes to the exact URL. Typed bare domains now resolve to https (localhost and IP addresses stay http).
 - **⌘← / ⌘→** go back and forward, as ⌘[ / ⌘] do (through the menu). On the page, main first asks whether a text field has focus; if so, it moves the caret to the start or end of the line itself, since the hidden page ignores a synthetic ⌘←.
-- **Packaging** skipped `*.png` only in some folders, so screenshots in the project root went into the app (12 MB). `TIDEPOOL_PACKAGE_OUT=dir` packages elsewhere while the app in `out/` is running.
+- **Packaging** skipped `*.png` only in some folders, so screenshots in the project root went into the app (12 MB). `MICROLENS_PACKAGE_OUT=dir` packages elsewhere while the app in `out/` is running.
 - `scripts/test/screencast.mjs` records the toolbar's frames (Chromium's screencast) for animations, which snapshots are too slow to catch.
 
 # Interactive glass, headset status, VR only with the headset ready (2026-12-05)
 
 - **Interactive glass.** `NSGlassEffectView.effectIsInteractive` (macOS 27) glows when pressed and stretches when dragged, but a gesture recognizer inside the glass drives it, and the glass never gets mouse events: it sits under the shell's web view. Calling that recognizer's `mouseDown:` etc. does nothing. The glass also has a private `_flexInteractionDirectGestureState` (pressed, location in the glass, drag translation), and setting it drives the same effect. A local mouse monitor (`glassMouse` in `page_view.mm`) sets it for the interactive capsule the mouse went down in: back/forward, Connect Headset, Exit VR. The harness calls `glassMouse` itself, since monitors don't see events sent to the window. The HTML content (icons, labels) doesn't move with the stretch.
-- **Headset status from WiVRn itself.** WiVRn.app runs its own D-Bus bus (`$TMPDIR/wivrn/dbus-<pid>`, for its dashboard). Its server exposes `io.github.wivrn.Server.HeadsetConnected`. `app/wivrn-status.ts` is a minimal D-Bus client (EXTERNAL auth, Hello, Properties.Get) that main asks each second. Unlike the OpenXR probe, asking doesn't make Tidepool a WiVRn client, so it can keep asking while connected and notices disconnects. When WiVRn isn't running (no bus, no server on it, or a dead socket), the answer is "not connected". While not connected, `adb devices` (every 2 s) tells whether a Quest is plugged in. The toolbar shows "Headset Ready" (green, plain text), "Connect Headset" (orange, glass button: starts WiVRn and the headset's client, then waits 8 s for the headset; if it doesn't come, a popover says to put the headset on first), or "No Headset Present" (red, plain text). The OpenXR probe stays only to get the eye size; main pokes it when WiVRn reports the headset.
-- **VR only with the headset ready.** The page's `requestSession` wrapper asks main (sync `tidepool:can-enter-vr`) before an immersive session. If the headset isn't ready, it rejects with `NotAllowedError`, and the toolbar's popover says to attach (no headset) or connect it first. `--no-xr` still allows VR.
+- **Headset status from WiVRn itself.** WiVRn.app runs its own D-Bus bus (`$TMPDIR/wivrn/dbus-<pid>`, for its dashboard). Its server exposes `io.github.wivrn.Server.HeadsetConnected`. `app/wivrn-status.ts` is a minimal D-Bus client (EXTERNAL auth, Hello, Properties.Get) that main asks each second. Unlike the OpenXR probe, asking doesn't make Microlens a WiVRn client, so it can keep asking while connected and notices disconnects. When WiVRn isn't running (no bus, no server on it, or a dead socket), the answer is "not connected". While not connected, `adb devices` (every 2 s) tells whether a Quest is plugged in. The toolbar shows "Headset Ready" (green, plain text), "Connect Headset" (orange, glass button: starts WiVRn and the headset's client, then waits 8 s for the headset; if it doesn't come, a popover says to put the headset on first), or "No Headset Present" (red, plain text). The OpenXR probe stays only to get the eye size; main pokes it when WiVRn reports the headset.
+- **VR only with the headset ready.** The page's `requestSession` wrapper asks main (sync `microlens:can-enter-vr`) before an immersive session. If the headset isn't ready, it rejects with `NotAllowedError`, and the toolbar's popover says to attach (no headset) or connect it first. `--no-xr` still allows VR.
 - **Layout.** The status and Exit VR capsules sit 8 px from the window's top and right. Exit VR's glass is tinted system red.
 - **Favicon after reload.** Chromium doesn't report an unchanged icon again, so the icon is now kept across navigations within a site. With none reported by the time the page loads, main looks for `link[rel~=icon]`, then `/favicon.ico`.
 - Harness: `t.fakeHeadset("ready" | "present" | "absent" | null)` overrides what WiVRn and adb say, for testing the status and the VR gate without the headset.
@@ -337,7 +337,7 @@ at 100%), refresh rate left to the headset.
 
 - **Glass buttons are native now.** `_flexInteractionDirectGestureState` can't stretch the glass in a direction: only its pop size changes. So the interactive capsules (back/forward, Connect Headset, Exit VR) are real `NSGlassEffectView`s in a layer (`TPButtonLayer`) *above* the shell's web view. AppKit's own recognizer then gets the mouse, and the stretch, glow and direction are AppKit's. Each glass's content view (`TPGlassContent`) shows the shell's HTML for that capsule, drawn to a canvas (`drawCapsule` in `shell-ui.ts`: backgrounds, hover circles, inline SVGs, text) and sent as a PNG. The flex effect scales the content holder, so the icons stretch with the glass. The content view reports enter/move/exit/down/drag/up to the shell (`glassEvents`), which sets hover and pressed classes, redraws, and clicks on an up over the same button. Hover lightens Connect Headset and Exit VR with the private `set_interactionState:`. Tooltips come from `addToolTipRect`. The HTML capsules stay in place at `opacity: 0`: `visibility: hidden` drops them from Electron's no-drag regions, and the frame view then takes the clicks for window dragging.
 - **Headset worn.** Over adb, `dumpsys vrpowermanager` gives `State: HEADSET_MOUNTED` when worn (`HEADSET_UNMOUNTED` or `STANDBY` when not). If the headset is plugged in but not worn, the status reads "Headset Not Worn" (orange, no button). A failed Connect Headset shows a modal sheet: "Cannot connect to headset. Make sure it is plugged in and worn, then try again."
-- **The page never sees a failed VR attempt.** Before, a failed `requestSession` resized the hidden content window to the eye size, the site's alert showed on that window (making it visible, huge, and blank: "No content under offscreen node"). Now `requestSession` first awaits main's `prepareVr()` (`tidepool:prepare-vr`). This connects the headset if needed, then starts the headset session and waits until it's running. Only then does the page's request go through. If any of that fails, the page's promise stays pending, and Tidepool shows the reason (a popover, or the sheet above). A session started this way stops after 5 s if the page never starts its own.
+- **The page never sees a failed VR attempt.** Before, a failed `requestSession` resized the hidden content window to the eye size, the site's alert showed on that window (making it visible, huge, and blank: "No content under offscreen node"). Now `requestSession` first awaits main's `prepareVr()` (`microlens:prepare-vr`). This connects the headset if needed, then starts the headset session and waits until it's running. Only then does the page's request go through. If any of that fails, the page's promise stays pending, and Microlens shows the reason (a popover, or the sheet above). A session started this way stops after 5 s if the page never starts its own.
 - **Page dialogs.** `alert`/`confirm`/`prompt` showed on the hidden content window. They're now overridden in the page's main world to a sync IPC. Main answers with a sheet on the browser window ("<host> says"), and sets `returnValue` once it's dismissed, so main isn't blocked while it waits.
 - **Toolbar.** The URL bar is a single 36 pt capsule (the field, without the outer capsule). The unfocused field shows the arrow cursor. The light-mode toolbar is pure white. A page's `theme-color` (`did-change-theme-color`) colors the toolbar, with the glass in dark or light appearance by its luminance (dark under 0.6).
 - **Swipe arrow.** Gray at 50% opacity, solid once past AppKit's commit point (0.3). On lift it fades out if the navigation happens, or slides back if it doesn't. Both are 0.16–0.18 s ease-out.
@@ -379,3 +379,9 @@ at 100%), refresh rate left to the headset.
 - **Back and forward** step through `navigationHistory.goToIndex` by one, so entries made by `pushState` without a user gesture aren't skipped (Chromium's `goBack` skips them). I couldn't reproduce popstate being missed: a pushState then Back fired popstate without a reload.
 - **Flicks at the edge.** A flick lifted while stretched used to spring back from rest, so it looked cut short. Now the gesture's speed (smoothed over its last events) is kept, and if momentum begins within 100 ms heading into the stretch, the spring restarts with that speed, carrying on a little before coming back, as Safari does.
 - Harness: `caffeinate -u -t N` wakes the display long enough for `t.snapshot`. Mouse events for the page area can be dispatched on the shell's `#page` element, which forwards them to main.
+
+# Renamed to Microlens (2026-12-05)
+
+- The project, app, bundle (`com.cruzgodar.microlens`), addon (`microlens_xr`), IPC channels, environment variables (`MICROLENS_*`) and harness (`scripts/test/microlens.sh`) are now Microlens. Older notes were updated to the new name.
+- **Icon.** `resources/Microlens.icon` (Icon Composer). The packager compiles it with actool into `Assets.car` (`CFBundleIconName`, macOS 26's layered icon); `scripts/package.sh` also compiles an `.icns` from it for `CFBundleIconFile`. Needs Xcode 26 or later.
+- **Profile.** userData moved from `~/Library/Application Support/tidepool` to `…/microlens`. On the first run, `app/migrate.ts` copies the old profile (cookies, storage, saved state, without caches) and renames `tidepool-state.json`.

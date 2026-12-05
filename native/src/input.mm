@@ -42,8 +42,8 @@ namespace input
 		log_ = std::move(log);
 
 		XrActionSetCreateInfo si { XR_TYPE_ACTION_SET_CREATE_INFO };
-		strcpy(si.actionSetName, "tidepool");
-		strcpy(si.localizedActionSetName, "Tidepool");
+		strcpy(si.actionSetName, "microlens");
+		strcpy(si.localizedActionSetName, "Microlens");
 		if (!check_(xrCreateActionSet(instance, &si, &set_), "xrCreateActionSet", false))
 		{
 			return false;

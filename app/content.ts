@@ -191,7 +191,7 @@ export interface ContentWindow
 	canGoForward(): boolean;
 	// Which edges the page, where the mouse is, is scrolled to, whether it scrolls sideways, and its background.
 	pinned(): PageEdges;
-	// Scrolls the document (for the scroll bars Tidepool draws), CSS pixels.
+	// Scrolls the document (for the scroll bars Microlens draws), CSS pixels.
 	scrollTo(x: number, y: number, smooth: boolean): void;
 }
 
@@ -812,7 +812,7 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		},
 		exitVr()
 		{
-			win.webContents.executeJavaScript("window[Symbol.for('tidepool.exitXR')]?.()")
+			win.webContents.executeJavaScript("window[Symbol.for('microlens.exitXR')]?.()")
 				.catch((error: unknown) => log(`Exit VR failed: ${String(error)}`));
 		},
 		setAutoEnter(enabled: boolean)

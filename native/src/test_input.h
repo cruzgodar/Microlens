@@ -1,6 +1,6 @@
 // Test hook: native input events made inside the app and handed to AppKit, so they take the same path as real input
 // (menus, key equivalents, Chromium's event handling, scroll monitors) without any permission to post system events.
-// Main (Cocoa) thread only; used by the TIDEPOOL_TEST harness (app/test-hook.ts).
+// Main (Cocoa) thread only; used by the MICROLENS_TEST harness (app/test-hook.ts).
 #pragma once
 
 #include <string>

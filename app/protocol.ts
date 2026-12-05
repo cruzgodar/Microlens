@@ -15,24 +15,24 @@ export interface SessionInfo
 
 export const Channels = {
 	// preload -> main, sync: returns SessionInfoReply.
-	sessionInfo: "tidepool:session-info",
+	sessionInfo: "microlens:session-info",
 	// preload -> main: XrStateMessage when the page's WebXR session starts or ends.
-	xrState: "tidepool:xr-state",
+	xrState: "microlens:xr-state",
 	// preload -> main: asks for the frame port (sent at every page load).
-	wantPort: "tidepool:want-port",
+	wantPort: "microlens:want-port",
 	// main -> preload: PortMessage, with a MessagePort that carries FrameMessage JSON strings.
-	port: "tidepool:port",
+	port: "microlens:port",
 	// preload -> main: HapticMessage when the page pulses a controller.
-	haptic: "tidepool:haptic",
+	haptic: "microlens:haptic",
 	// preload -> main: ResizeMessage when the page's render size changes (resolution scale).
-	resize: "tidepool:resize",
+	resize: "microlens:resize",
 	// preload -> main, invoke: resolves whether the page may start an immersive session now (main gets the headset
 	// ready first: connected, its session running).
-	prepareVr: "tidepool:prepare-vr",
+	prepareVr: "microlens:prepare-vr",
 	// preload -> main, sync: DialogMessage for the page's alert(), confirm() or prompt(); returns DialogReply.
-	dialog: "tidepool:dialog",
+	dialog: "microlens:dialog",
 	// preload -> main: PinnedMessage when the page's horizontal scroll reaches or leaves an edge (for swipes).
-	pinned: "tidepool:pinned",
+	pinned: "microlens:pinned",
 } as const;
 
 // Whether the page, where the mouse is, is scrolled all the way left and right (true if it can't scroll that way).
@@ -50,7 +50,7 @@ export interface PinnedMessage
 	// Whether something under the mouse has a wheel listener that may cancel the scroll (the page's own handling then
 	// comes before swipes and rubber-banding).
 	wheelHandled: boolean;
-	// The document's scroll position and size, and its viewport's (CSS pixels), for the scroll bars Tidepool draws.
+	// The document's scroll position and size, and its viewport's (CSS pixels), for the scroll bars Microlens draws.
 	scroll: { x: number; y: number; width: number; height: number; viewWidth: number; viewHeight: number };
 }
 
@@ -141,7 +141,7 @@ export interface XrStateMessage
 	detail: string;
 }
 
-// What the preload exposes to the page's main world as window.__tidepool.
+// What the preload exposes to the page's main world as window.__microlens.
 export interface MainWorldBridge
 {
 	version: number;
@@ -161,4 +161,4 @@ export interface MainWorldBridge
 	wheelHandled(handled: boolean): void;
 }
 
-export const bridgeKey = "__tidepool";
+export const bridgeKey = "__microlens";

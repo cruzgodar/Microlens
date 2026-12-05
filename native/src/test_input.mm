@@ -237,7 +237,7 @@ namespace testinput
 			return "couldn't make the " + e.type + " event";
 		}
 
-		if (getenv("TIDEPOOL_TEST_DEBUG") && event.type != NSEventTypeScrollWheel && event.type != NSEventTypeKeyDown && event.type != NSEventTypeKeyUp)
+		if (getenv("MICROLENS_TEST_DEBUG") && event.type != NSEventTypeScrollWheel && event.type != NSEventTypeKeyDown && event.type != NSEventTypeKeyUp)
 		{
 			NSView* frame = window.contentView.superview;
 			NSView* hit = [frame hitTest:event.locationInWindow];
@@ -249,7 +249,7 @@ namespace testinput
 			NSLog(@"testinput hit %@ (subviews %@)", NSStringFromClass([hit class]), [order componentsJoinedByString:@", "]);
 		}
 
-		if (getenv("TIDEPOOL_TEST_DEBUG"))
+		if (getenv("MICROLENS_TEST_DEBUG"))
 		{
 			NSLog(@"testinput %s: window %ld (ours %ld) at %@, phase %ld, deltas %.1f %.1f", e.type.c_str(), (long)event.windowNumber, (long)window.windowNumber, NSStringFromPoint(event.locationInWindow), (long)(event.type == NSEventTypeScrollWheel ? event.phase : 0), event.type == NSEventTypeScrollWheel ? event.scrollingDeltaX : 0, event.type == NSEventTypeScrollWheel ? event.scrollingDeltaY : 0);
 		}
