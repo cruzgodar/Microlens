@@ -10,7 +10,8 @@
 				"src/xr_session.mm",
 				"src/input.mm",
 				"src/surface_blit.mm",
-				"src/page_view.mm"
+				"src/page_view.mm",
+				"src/swipe.mm"
 			],
 			"include_dirs": [
 				"<!(node -p \"require('node-addon-api').include_dir\")",

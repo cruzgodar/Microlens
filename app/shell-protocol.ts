@@ -17,6 +17,7 @@ export const ShellChannels = {
 	state: "shell:state",             // ShellState
 	cursor: "shell:cursor",           // CSS cursor name
 	focusUrl: "shell:focus-url",
+	swipe: "shell:swipe",             // SwipeEvent
 } as const;
 
 export interface ShellState
@@ -48,6 +49,14 @@ export interface GlassRect
 	height: number;
 	radius: number;
 	tinted: boolean;
+}
+
+// A step of a two-finger swipe back or forward (see native/src/swipe.h).
+export interface SwipeEvent
+{
+	type: "begin" | "progress" | "commit" | "cancel" | "done";
+	back: boolean;
+	progress: number;     // 0 to 1, toward navigating
 }
 
 // The page area in the shell window, in points (CSS px of the shell) from its top-left corner.
@@ -91,4 +100,5 @@ export interface ShellBridge
 	onState(handler: (state: ShellState) => void): void;
 	onCursor(handler: (cursor: string) => void): void;
 	onFocusUrl(handler: () => void): void;
+	onSwipe(handler: (event: SwipeEvent) => void): void;
 }

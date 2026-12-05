@@ -10,6 +10,7 @@ function $<T extends HTMLElement>(id: string): T
 }
 
 const nav = $<HTMLFormElement>("nav");
+const field = $<HTMLDivElement>("field");
 const urlInput = $<HTMLInputElement>("url");
 const suggestionList = $<HTMLDivElement>("suggestions");
 const progress = $<HTMLDivElement>("progress");
@@ -19,6 +20,7 @@ const status = $<HTMLButtonElement>("status");
 const page = $<HTMLDivElement>("page");
 const placeholder = $<HTMLDivElement>("placeholder");
 const exitVr = $<HTMLButtonElement>("exit-vr");
+const swipeArrow = $<HTMLDivElement>("swipe");
 
 // Mouse input goes to the page only while it's laid out for the window (not while waiting or in VR, when the window
 // mirrors the left eye). Keys have no position, so they go whenever there's a page.
@@ -69,10 +71,44 @@ function go(url: string): void
 	page.focus();
 }
 
-// Suggestions: recent URLs matching what's typed, best first. The first is selected, so Enter goes to it; after a
-// deletion none is, so Enter goes to what's typed (as Safari's inline completion does). Arrow keys move the selection.
+// Suggestions: recent URLs matching what's typed, best first. The first is selected, so Enter goes to it, and if it
+// starts with what's typed the rest shows after the caret, selected; after a deletion none is, so Enter goes to what's
+// typed (as in Safari). Arrow keys move the selection.
 let suggestions: string[] = [];
 let selected = -1;
+// What was typed; the field can show more after it.
+let typed = "";
+
+// The rest of the URL after the typed text, if it starts with it (ignoring case, and www.).
+function completion(url: string, text: string): string
+{
+	const full = displayUrl(url);
+	for (const candidate of [full, full.replace(/^www\./, "")])
+	{
+		if (text && candidate.toLowerCase().startsWith(text.toLowerCase()))
+		{
+			return candidate.slice(text.length);
+		}
+	}
+
+	return "";
+}
+
+// Shows what was typed, then the selected suggestion's completion, selected so typing replaces it.
+function showTyped(): void
+{
+	const url = selected >= 0 ? suggestions[selected] : "";
+	const rest = url ? completion(url, typed) : "";
+	if (url && !rest && matchRank(url, typed.trim().toLowerCase()) > 0)
+	{
+		// Chosen with the arrow keys and not starting with what's typed: shows in full.
+		urlInput.value = displayUrl(url);
+		return;
+	}
+
+	urlInput.value = typed + rest;
+	urlInput.setSelectionRange(typed.length, typed.length + rest.length);
+}
 
 function matchRank(url: string, query: string): number
 {
@@ -97,7 +133,7 @@ function matchRank(url: string, query: string): number
 
 function updateSuggestions(selectFirst: boolean): void
 {
-	const query = urlInput.value.trim().toLowerCase();
+	const query = typed.trim().toLowerCase();
 	suggestions = !query ? [] : recentUrls
 		.map((url, order) => ({ url, order, rank: matchRank(url, query) }))
 		.filter((match) => match.rank >= 0)
@@ -110,7 +146,7 @@ function updateSuggestions(selectFirst: boolean): void
 
 function renderSuggestions(): void
 {
-	const query = urlInput.value.trim().toLowerCase();
+	const query = typed.trim().toLowerCase();
 	suggestionList.replaceChildren(...suggestions.map((url, i) =>
 	{
 		const row = document.createElement("div");
@@ -166,22 +202,104 @@ nav.addEventListener("submit", (event) =>
 
 urlInput.addEventListener("input", (event) =>
 {
-	updateSuggestions(!(event as InputEvent).inputType?.startsWith("delete"));
+	const deleting = (event as InputEvent).inputType?.startsWith("delete") ?? false;
+	const atEnd = urlInput.selectionStart === urlInput.value.length;
+	typed = urlInput.value;
+	updateSuggestions(!deleting);
+	if (!deleting && atEnd)
+	{
+		showTyped();
+	}
 });
+
+// Clicking into the field selects all of it (a click once it has focus places the caret).
+urlInput.addEventListener("mousedown", (event) =>
+{
+	if (document.activeElement !== urlInput)
+	{
+		event.preventDefault();
+		urlInput.focus();
+	}
+});
+
+// Focusing slides the site from the middle of the field to where it sits in the full URL at the left, and back on
+// blur, as in Safari.
+const measure = document.createElement("canvas").getContext("2d")!;
+
+function textWidth(text: string): number
+{
+	measure.font = getComputedStyle(urlInput).font;
+	return measure.measureText(text).width;
+}
+
+// The left of the field's text box, and its width, in window coordinates.
+function textBox(): { left: number; width: number }
+{
+	const style = getComputedStyle(urlInput);
+	const left = parseFloat(style.paddingLeft);
+	return {
+		left: urlInput.getBoundingClientRect().left + left,
+		width: urlInput.clientWidth - left - parseFloat(style.paddingRight),
+	};
+}
+
+// Where text of this width starts when centered (or at the left, if it doesn't fit).
+function centeredOffset(text: string): number
+{
+	return Math.max(0, (textBox().width - textWidth(text)) / 2);
+}
+
+// Where the site starts in the full URL.
+function siteOffset(): number
+{
+	const at = currentUrl.indexOf(shortUrl(currentUrl));
+	return at > 0 ? textWidth(currentUrl.slice(0, at)) : 0;
+}
+
+let slideTimer = 0;
+
+// Moves the text from one indent to another, then back to the field's own alignment.
+function slide(from: number, to: number): void
+{
+	window.clearTimeout(slideTimer);
+	urlInput.classList.remove("moving");
+	urlInput.classList.add("sliding");
+	urlInput.style.textIndent = `${from}px`;
+	void urlInput.offsetWidth;
+	urlInput.classList.add("moving");
+	urlInput.style.textIndent = `${to}px`;
+	slideTimer = window.setTimeout(() =>
+	{
+		urlInput.classList.remove("sliding", "moving");
+		urlInput.style.textIndent = "";
+	}, 320);
+}
 
 urlInput.addEventListener("focus", () =>
 {
-	nav.classList.add("focused");
+	const from = textBox().left + centeredOffset(urlInput.value);
+	field.classList.add("focused");
+	typed = currentUrl;
 	urlInput.value = currentUrl;
 	urlInput.select();
-	syncGlass();
+	urlInput.scrollLeft = 0;
+	if (currentUrl)
+	{
+		slide(from - textBox().left - siteOffset(), 0);
+	}
 });
 
 urlInput.addEventListener("blur", () =>
 {
-	nav.classList.remove("focused");
+	// Slides only if the full URL is still what's shown.
+	const from = urlInput.value === currentUrl && currentUrl ? textBox().left + siteOffset() - urlInput.scrollLeft : null;
+	field.classList.remove("focused");
 	hideSuggestions();
 	showUrl();
+	if (from !== null)
+	{
+		slide(from - textBox().left, centeredOffset(urlInput.value));
+	}
 });
 
 urlInput.addEventListener("keydown", (event) =>
@@ -195,6 +313,7 @@ urlInput.addEventListener("keydown", (event) =>
 			const count = suggestions.length + 1;
 			selected = (selected + 1 + (event.key === "ArrowDown" ? 1 : -1) + count) % count - 1;
 			renderSuggestions();
+			showTyped();
 		}
 	}
 
@@ -203,6 +322,7 @@ urlInput.addEventListener("keydown", (event) =>
 		if (!suggestionList.hidden)
 		{
 			hideSuggestions();
+			urlInput.value = typed;
 		}
 
 		else
@@ -235,6 +355,32 @@ shell.onFocusUrl(() =>
 {
 	urlInput.focus();
 	urlInput.select();
+});
+
+// Two-finger swipes (tracked natively): the arrow follows the gesture in from the edge, and turns blue once it goes.
+shell.onSwipe((event) =>
+{
+	if (event.type === "done")
+	{
+		swipeArrow.hidden = true;
+		return;
+	}
+
+	if (event.type === "begin")
+	{
+		swipeArrow.classList.remove("ready");
+		swipeArrow.classList.toggle("forward", !event.back);
+		swipeArrow.hidden = false;
+	}
+
+	else if (event.type === "commit")
+	{
+		swipeArrow.classList.add("ready");
+	}
+
+	const progress = Math.min(1, event.progress);
+	swipeArrow.style.transform = `translateX(${(event.back ? 1 : -1) * progress * 76}px)`;
+	swipeArrow.style.opacity = String(Math.min(1, progress * 4));
 });
 
 const statusLabels: Record<ShellState["link"], string> = {
@@ -470,9 +616,17 @@ function keyName(key: string): string | null
 	return null;
 }
 
+// Menu shortcuts (⌘R, ⌘L, ⌘W, ⌘Q, ⌘[, editing, …) aren't the page's: left unhandled, Chromium passes them to the menu.
+const menuKeys = new Set(["a", "c", "e", "h", "l", "m", "q", "r", "v", "w", "x", "z", "[", "]", ",", "`"]);
+
+function isMenuKey(event: KeyboardEvent): boolean
+{
+	return event.metaKey && (event.altKey || menuKeys.has(event.key.toLowerCase()));
+}
+
 page.addEventListener("keydown", (event) =>
 {
-	if (!pageExists)
+	if (!pageExists || isMenuKey(event))
 	{
 		return;
 	}
@@ -498,7 +652,7 @@ page.addEventListener("keydown", (event) =>
 page.addEventListener("keyup", (event) =>
 {
 	const name = keyName(event.key);
-	if (pageExists && name)
+	if (pageExists && name && !isMenuKey(event))
 	{
 		event.preventDefault();
 		shell.input({ type: "keyUp", keyCode: name, modifiers: modifiers(event) });

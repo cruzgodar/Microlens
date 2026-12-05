@@ -391,6 +391,11 @@ namespace pageview
 		return g_view && g_view.window ? g_view.window.backingScaleFactor : 1;
 	}
 
+	void* nativeView()
+	{
+		return (__bridge void*)g_view;
+	}
+
 	void detach()
 	{
 		[g_view removeFromSuperview];

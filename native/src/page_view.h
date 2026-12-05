@@ -46,5 +46,8 @@ namespace pageview
 	// The window's backing scale factor (2 on Retina), or 1 before attach.
 	double scale();
 
+	// The page layer's NSView*, or null before attach.
+	void* nativeView();
+
 	void detach();
 }

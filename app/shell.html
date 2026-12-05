@@ -10,9 +10,12 @@
 			color-scheme: light dark;
 			--text: #1c1c22;
 			--muted: #6e6e78;
-			--hover: rgba(0, 0, 0, 0.07);
-			--press: rgba(0, 0, 0, 0.13);
-			--separator: rgba(0, 0, 0, 0.12);
+			--hover: rgba(0, 0, 0, 0.08);
+			--press: rgba(0, 0, 0, 0.14);
+			--icon: #1c1c1e;
+			--icon-disabled: rgba(28, 28, 30, 0.3);
+			--divider: rgba(0, 0, 0, 0.15);
+			--field-shade: transparent;
 			--accent: #0a7aff;
 			--good: #28b450;
 			--warn: #e0901a;
@@ -28,9 +31,12 @@
 			{
 				--text: #ececf1;
 				--muted: #9c9ca8;
-				--hover: rgba(255, 255, 255, 0.09);
-				--press: rgba(255, 255, 255, 0.16);
-				--separator: rgba(0, 0, 0, 0.5);
+				--hover: rgba(255, 255, 255, 0.12);
+				--press: rgba(255, 255, 255, 0.2);
+				--icon: #ffffff;
+				--icon-disabled: rgba(255, 255, 255, 0.3);
+				--divider: rgba(255, 255, 255, 0.25);
+				--field-shade: rgba(0, 0, 0, 0.14);
 				--accent: #3b94ff;
 				--good: #3ccf6e;
 				--warn: #f0a83a;
@@ -53,7 +59,7 @@
 			overflow: hidden;
 			font: 13px -apple-system, BlinkMacSystemFont, sans-serif;
 			color: var(--text);
-			/* Transparent: the window's material shows through the toolbar, and the page layer under the page area. */
+			/* Transparent: the window's background shows through the toolbar, and the page layer under the page area. */
 			background: transparent;
 			user-select: none;
 			-webkit-user-select: none;
@@ -65,7 +71,8 @@
 			flex-direction: column;
 		}
 
-		/* The traffic lights sit at the left (see shell.ts); the URL capsule is centered in the window. */
+		/* The traffic lights sit at the left (see shell.ts); the URL capsule is centered in the window. Sizes follow
+		   Safari's. */
 		#toolbar
 		{
 			flex: none;
@@ -73,11 +80,10 @@
 			z-index: 1;
 			height: 52px;
 			display: grid;
-			grid-template-columns: minmax(max-content, 1fr) minmax(200px, 640px) minmax(max-content, 1fr);
+			grid-template-columns: minmax(max-content, 1fr) minmax(200px, 460px) minmax(max-content, 1fr);
 			align-items: center;
 			column-gap: 12px;
 			padding: 0 12px;
-			border-bottom: 1px solid var(--separator);
 			-webkit-app-region: drag;
 		}
 
@@ -85,7 +91,7 @@
 		{
 			display: flex;
 			align-items: center;
-			padding-left: 76px;
+			padding-left: 83px;
 		}
 
 		#center
@@ -131,57 +137,94 @@
 		#history
 		{
 			display: flex;
-			padding: 0 2px;
+			align-items: center;
 		}
 
-		.icon
+		/* Back and forward: a hover circle inside each half of the capsule, and a hairline between them. */
+		.history
 		{
+			position: relative;
 			width: 36px;
-			height: 32px;
-			margin-top: 2px;
+			height: 36px;
 			display: grid;
 			place-items: center;
-			border-radius: 16px;
-			color: var(--text);
+			color: var(--icon);
 		}
 
-		.icon svg
+		.history::before
 		{
-			width: 16px;
-			height: 16px;
-			fill: none;
-			stroke: currentColor;
-			stroke-width: 2;
-			stroke-linecap: round;
-			stroke-linejoin: round;
+			content: "";
+			position: absolute;
+			inset: 4px;
+			border-radius: 50%;
+			transition: background-color 0.12s;
 		}
 
-		.icon:hover:not(:disabled)
+		.history:hover:not(:disabled)::before
 		{
 			background: var(--hover);
 		}
 
-		.icon:active:not(:disabled)
+		.history:active:not(:disabled)::before
 		{
 			background: var(--press);
 		}
 
-		.icon:disabled
+		.history:disabled
 		{
-			opacity: 0.3;
+			color: var(--icon-disabled);
+		}
+
+		.history svg
+		{
+			position: relative;
+			width: 16px;
+			height: 16px;
+			fill: none;
+			stroke: currentColor;
+			stroke-width: 1.6;
+			stroke-linecap: round;
+			stroke-linejoin: round;
+		}
+
+		.divider
+		{
+			width: 1px;
+			height: 20px;
+			background: var(--divider);
 		}
 
 		#nav
 		{
 			position: relative;
-			display: flex;
-			align-items: center;
+			padding: 3px;
 			margin: 0;
 		}
 
-		#nav.focused
+		/* The field: a smaller glass capsule inside the URL capsule, as in Safari. */
+		#field
 		{
-			box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent);
+			position: relative;
+			height: 30px;
+			border-radius: 15px;
+			display: flex;
+			align-items: center;
+			outline: 2px solid transparent;
+			outline-offset: 6px;
+			transition: outline-color 0.2s ease-out, outline-offset 0.2s ease-out;
+		}
+
+		/* Safari's field is a little darker than the capsule around it. */
+		body.glass #field
+		{
+			background: var(--field-shade);
+		}
+
+		/* The focus ring closes in from outside. */
+		#field.focused
+		{
+			outline-color: color-mix(in srgb, var(--accent) 80%, transparent);
+			outline-offset: 0;
 		}
 
 		#url
@@ -189,7 +232,7 @@
 			flex: 1;
 			min-width: 0;
 			height: 100%;
-			padding: 0 6px 0 40px;
+			padding: 0 6px 0 34px;
 			border: none;
 			background: transparent;
 			color: var(--text);
@@ -201,11 +244,24 @@
 			-webkit-user-select: text;
 		}
 
-		#nav.focused #url
+		#field.focused #url
 		{
-			padding-left: 16px;
-			padding-right: 16px;
+			padding-left: 12px;
+			padding-right: 12px;
 			text-align: left;
+			text-overflow: clip;
+		}
+
+		/* While the text slides between centered and left (see shell-ui.ts). */
+		#url.sliding
+		{
+			text-align: left;
+			text-overflow: clip;
+		}
+
+		#url.sliding.moving
+		{
+			transition: text-indent 0.3s cubic-bezier(0.25, 0.8, 0.3, 1);
 		}
 
 		#url::placeholder
@@ -213,29 +269,57 @@
 			color: var(--muted);
 		}
 
+		::selection
+		{
+			background: color-mix(in srgb, var(--accent) 45%, transparent);
+		}
+
+		/* Reload: no highlight, the icon brightens. */
 		#reload
 		{
 			flex: none;
-			margin: 0 2px 2px 0;
+			width: 28px;
+			height: 28px;
+			margin-right: 2px;
+			display: grid;
+			place-items: center;
+			color: var(--icon);
+			opacity: 0.6;
+			transition: opacity 0.12s;
+		}
+
+		#reload:hover
+		{
+			opacity: 1;
+		}
+
+		#reload:active
+		{
+			opacity: 0.8;
 		}
 
 		#reload svg
 		{
 			width: 14px;
 			height: 14px;
+			fill: none;
+			stroke: currentColor;
+			stroke-width: 1.6;
+			stroke-linecap: round;
+			stroke-linejoin: round;
 		}
 
-		#nav.focused #reload
+		#field.focused #reload
 		{
 			display: none;
 		}
 
-		/* A thin bar along the capsule's bottom edge while the page loads. */
+		/* A thin bar along the field's bottom edge while the page loads. */
 		#progress
 		{
 			position: absolute;
-			left: 18px;
-			right: 18px;
+			left: 15px;
+			right: 15px;
 			bottom: 0;
 			height: 2px;
 			border-radius: 1px;
@@ -374,6 +458,52 @@
 			background: rgba(0, 0, 0, 0.1);
 		}
 
+		/* Two-finger swipes: an arrow slides in from the edge the page would go back or forward from. */
+		#swipe
+		{
+			position: absolute;
+			top: calc(50% - 22px);
+			left: -52px;
+			width: 44px;
+			height: 44px;
+			display: grid;
+			place-items: center;
+			border-radius: 50%;
+			background: var(--panel);
+			color: var(--text);
+			box-shadow: 0 0 0 0.5px var(--panel-edge), 0 4px 16px rgba(0, 0, 0, 0.25);
+			pointer-events: none;
+			transition: background-color 0.15s, color 0.15s;
+		}
+
+		#swipe.forward
+		{
+			left: auto;
+			right: -52px;
+		}
+
+		#swipe.forward svg
+		{
+			transform: scaleX(-1);
+		}
+
+		#swipe.ready
+		{
+			background: var(--accent);
+			color: white;
+		}
+
+		#swipe svg
+		{
+			width: 18px;
+			height: 18px;
+			fill: none;
+			stroke: currentColor;
+			stroke-width: 2;
+			stroke-linecap: round;
+			stroke-linejoin: round;
+		}
+
 		/* The page itself is a native layer under this element; it shows through while the page is shown. */
 		#page
 		{
@@ -400,15 +530,18 @@
 	<div id="toolbar">
 		<div id="left">
 			<div id="history" class="capsule">
-				<button id="back" class="icon" title="Back (⌘[)" disabled><svg viewBox="0 0 16 16"><path d="M10 2.5 4.5 8l5.5 5.5"/></svg></button>
-				<button id="forward" class="icon" title="Forward (⌘])" disabled><svg viewBox="0 0 16 16"><path d="M6 2.5 11.5 8 6 13.5"/></svg></button>
+				<button id="back" class="history" title="Back (⌘[)" disabled><svg viewBox="0 0 16 16"><path d="M10.75 1.75 4.5 8l6.25 6.25"/></svg></button>
+				<div class="divider"></div>
+				<button id="forward" class="history" title="Forward (⌘])" disabled><svg viewBox="0 0 16 16"><path d="M5.25 1.75 11.5 8l-6.25 6.25"/></svg></button>
 			</div>
 		</div>
 		<div id="center">
 			<form id="nav" class="capsule">
-				<input id="url" spellcheck="false" autocomplete="off" placeholder="Enter a URL">
-				<button id="reload" type="button" class="icon" title="Reload (⌘R)"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M12.2 1.6v2.8H9.4"/></svg></button>
-				<div id="progress" hidden></div>
+				<div id="field" class="capsule">
+					<input id="url" spellcheck="false" autocomplete="off" placeholder="Enter a URL">
+					<button id="reload" type="button" title="Reload (⌘R)"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M12.2 1.6v2.8H9.4"/></svg></button>
+					<div id="progress" hidden></div>
+				</div>
 			</form>
 			<div id="suggestions" hidden></div>
 		</div>
@@ -420,6 +553,7 @@
 
 	<div id="page" tabindex="0">
 		<div id="placeholder">Connecting to the headset…</div>
+		<div id="swipe" hidden><svg viewBox="0 0 18 18"><path d="M11 3.5 5.5 9l5.5 5.5"/></svg></div>
 	</div>
 
 	<script src="../dist/shell-ui.js"></script>

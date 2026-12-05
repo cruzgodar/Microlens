@@ -3,7 +3,7 @@
 import { BrowserWindow, ipcMain, MessageChannelMain, MessagePortMain, OffscreenSharedTexture } from "electron";
 import path from "node:path";
 import { log } from "./log";
-import { Channels, HapticMessage, PortMessage, PROTOCOL_VERSION, ResizeMessage, SessionInfo, SessionInfoReply, XrStateMessage } from "./protocol";
+import { Channels, HapticMessage, PinnedMessage, PortMessage, PROTOCOL_VERSION, ResizeMessage, SessionInfo, SessionInfoReply, XrStateMessage } from "./protocol";
 import type { ShellInputEvent } from "./shell-protocol";
 
 export type { SessionInfo } from "./protocol";
@@ -150,6 +150,8 @@ export interface ContentOptions
 	// The page at this URL couldn't be loaded (not counting loads cut short by another).
 	onLoadFailed(url: string): void;
 	onCursor(cursor: string): void;
+	// The page's horizontal scroll reached or left an edge (see pinned()).
+	onPinned(): void;
 }
 
 export interface ContentWindow
@@ -175,11 +177,13 @@ export interface ContentWindow
 	loading(): boolean;
 	canGoBack(): boolean;
 	canGoForward(): boolean;
+	// Whether the page, where the mouse is, is scrolled all the way left and right.
+	pinned(): { left: boolean; right: boolean };
 }
 
 export function createContentWindow(options: ContentOptions): ContentWindow
 {
-	const { url, session, sink, renderScale, onXrState, onNavigationState, onLoadFailed, onCursor } = options;
+	const { url, session, sink, renderScale, onXrState, onNavigationState, onLoadFailed, onCursor, onPinned } = options;
 	let { autoEnter, browse } = options;
 	const width = browse.width;
 	const height = browse.height;
@@ -243,6 +247,16 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		logFirstMessage(Channels.resize);
 		resize(message.width > 0 ? message.width : browse.width, message.height > 0 ? message.height : browse.height,
 			message.width > 0 ? "the page's render size" : "browsing");
+	});
+
+	let pinned = { left: true, right: true };
+	ipcMain.on(Channels.pinned, (event, message: PinnedMessage) =>
+	{
+		if (event.sender === win.webContents)
+		{
+			pinned = { left: message.left, right: message.right };
+			onPinned();
+		}
 	});
 
 	ipcMain.on(Channels.haptic, (_event, message: HapticMessage) =>
@@ -701,5 +715,6 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		loading: () => win.webContents.isLoading(),
 		canGoBack: () => win.webContents.navigationHistory.canGoBack(),
 		canGoForward: () => win.webContents.navigationHistory.canGoForward(),
+		pinned: () => pinned,
 	};
 }

@@ -1,9 +1,9 @@
 // The browser window: toolbar (shell.html / shell-ui.ts) with the hidden page shown under it by the addon's native
 // layer.
-import { BrowserWindow, ipcMain } from "electron";
+import { BrowserWindow, ipcMain, nativeTheme } from "electron";
 import path from "node:path";
 import { log } from "./log";
-import { GlassRect, PageArea, ShellChannels, ShellInputEvent, ShellState } from "./shell-protocol";
+import { GlassRect, PageArea, ShellChannels, ShellInputEvent, ShellState, SwipeEvent } from "./shell-protocol";
 
 export interface ShellHandlers
 {
@@ -28,6 +28,13 @@ export interface Shell
 	sendState(state: ShellState): void;
 	sendCursor(cursor: string): void;
 	focusUrl(): void;
+	sendSwipe(event: SwipeEvent): void;
+}
+
+// Safari's toolbar colors.
+function toolbarColor(): string
+{
+	return nativeTheme.shouldUseDarkColors ? "#181818" : "#f7f7f7";
 }
 
 export function createShellWindow(handlers: ShellHandlers): Shell
@@ -39,12 +46,11 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 		minHeight: 320,
 		title: "Tidepool",
 		useContentSize: true,
-		// A Safari-like toolbar: the traffic lights sit in it, and the window's material shows through the web view
+		// A Safari-like toolbar: the traffic lights sit in it, and the window's background shows through the web view
 		// (transparent there) behind the native glass capsules.
 		titleBarStyle: "hidden",
-		trafficLightPosition: { x: 20, y: 19 },
-		vibrancy: "titlebar",
-		visualEffectState: "followWindow",
+		trafficLightPosition: { x: 19, y: 19 },
+		backgroundColor: toolbarColor(),
 		// Automated tests open the window without taking focus.
 		show: !process.env.TIDEPOOL_INACTIVE,
 		webPreferences: {
@@ -78,7 +84,13 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 		win.showInactive();
 	}
 
-	win.on("closed", () => handlers.closed());
+	const onTheme = () => win.setBackgroundColor(toolbarColor());
+	nativeTheme.on("updated", onTheme);
+	win.on("closed", () =>
+	{
+		nativeTheme.off("updated", onTheme);
+		handlers.closed();
+	});
 	win.webContents.on("render-process-gone", (_e, details) => log(`shell renderer gone: ${details.reason}`));
 	win.loadFile(path.join(__dirname, "..", "app", "shell.html"));
 
@@ -96,5 +108,6 @@ export function createShellWindow(handlers: ShellHandlers): Shell
 		sendState: (state) => send(ShellChannels.state, state),
 		sendCursor: (cursor) => send(ShellChannels.cursor, cursor),
 		focusUrl: () => send(ShellChannels.focusUrl),
+		sendSwipe: (event) => send(ShellChannels.swipe, event),
 	};
 }

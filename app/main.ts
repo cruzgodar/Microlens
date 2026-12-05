@@ -10,7 +10,7 @@ import { BrowseSize, ContentWindow, createContentWindow, SessionInfo, SurfaceInf
 import { ensureServer, prepareHeadset } from "./headset";
 import { log, logFilePath } from "./log";
 import { createShellWindow, Shell } from "./shell";
-import type { GlassRect, HeadsetLink, PageArea, ShellState } from "./shell-protocol";
+import type { GlassRect, HeadsetLink, PageArea, ShellState, SwipeEvent } from "./shell-protocol";
 
 // Pages are local test content or the user's own dev server; the CSP warning is noise in our logs.
 process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = "true";
@@ -109,6 +109,8 @@ interface Addon
 	setGlass(rects: GlassRect[]): boolean;
 	captureWindow(path: string): string;
 	probeHeadset(): void;
+	swipeStart(onEvent: (event: SwipeEvent) => void): void;
+	setSwipeEdges(back: boolean, forward: boolean): void;
 }
 
 const defaultUrl = pathToFileURL(path.join(__dirname, "..", "test-pages", "stereo-colors.html")).href;
@@ -408,6 +410,7 @@ function openContent(session: SessionInfo): void
 		{
 			shell?.sendCursor(cursor);
 		},
+		onPinned: updateSwipeEdges,
 	});
 	addon.pageViewSetHidden(false);
 	sendState();
@@ -462,6 +465,15 @@ function sendState(): void
 		recentUrls: saved.recentUrls ?? [],
 	};
 	shell?.sendState(state);
+	updateSwipeEdges();
+}
+
+// Two-finger swipes go back or forward while the page is shown in the window and scrolled to that edge.
+function updateSwipeEdges(): void
+{
+	const page = pageInXr ? undefined : contentWindow;
+	const pinned = page?.pinned();
+	addon.setSwipeEdges(Boolean(pinned?.left && page?.canGoBack()), Boolean(pinned?.right && page?.canGoForward()));
 }
 
 function navigate(input: string): void
@@ -549,6 +561,30 @@ function openShell(): void
 			shell?.window.webContents.capturePage().then((image) => fs.writeFileSync(file.replace(".png", "-web.png"), image.toPNG()));
 		}, 2000);
 	}
+
+	addon.swipeStart((event) =>
+	{
+		if (event.type === "begin" || event.type === "cancel")
+		{
+			log(`swipe ${event.back ? "back" : "forward"} ${event.type === "begin" ? "started" : "cancelled"}`);
+		}
+
+		else if (event.type === "commit")
+		{
+			log(`swipe ${event.back ? "back" : "forward"}`);
+			if (event.back)
+			{
+				contentWindow?.back();
+			}
+
+			else
+			{
+				contentWindow?.forward();
+			}
+		}
+
+		shell?.sendSwipe(event);
+	});
 
 	Menu.setApplicationMenu(buildMenu());
 }

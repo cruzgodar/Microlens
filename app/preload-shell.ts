@@ -1,6 +1,6 @@
 // Preload for the browser window's toolbar: a small bridge to main.
 import { contextBridge, ipcRenderer } from "electron";
-import { ShellBridge, ShellChannels, ShellState } from "./shell-protocol";
+import { ShellBridge, ShellChannels, ShellState, SwipeEvent } from "./shell-protocol";
 
 const bridge: ShellBridge = {
 	navigate: (url) => ipcRenderer.send(ShellChannels.navigate, url),
@@ -16,6 +16,7 @@ const bridge: ShellBridge = {
 	onState: (handler) => ipcRenderer.on(ShellChannels.state, (_e, state: ShellState) => handler(state)),
 	onCursor: (handler) => ipcRenderer.on(ShellChannels.cursor, (_e, cursor: string) => handler(cursor)),
 	onFocusUrl: (handler) => ipcRenderer.on(ShellChannels.focusUrl, () => handler()),
+	onSwipe: (handler) => ipcRenderer.on(ShellChannels.swipe, (_e, event: SwipeEvent) => handler(event)),
 };
 
 contextBridge.exposeInMainWorld("tidepoolShell", bridge);

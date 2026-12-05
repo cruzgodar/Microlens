@@ -26,7 +26,17 @@ export const Channels = {
 	haptic: "tidepool:haptic",
 	// preload -> main: ResizeMessage when the page's render size changes (resolution scale).
 	resize: "tidepool:resize",
+	// preload -> main: PinnedMessage when the page's horizontal scroll reaches or leaves an edge (for swipes).
+	pinned: "tidepool:pinned",
 } as const;
+
+// Whether the page, where the mouse is, is scrolled all the way left and right (true if it can't scroll that way).
+export interface PinnedMessage
+{
+	version: number;
+	left: boolean;
+	right: boolean;
+}
 
 export interface PortMessage
 {

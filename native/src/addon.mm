@@ -7,6 +7,7 @@
 
 #include "page_view.h"
 #include "surface_blit.h"
+#include "swipe.h"
 #include "xr_session.h"
 #include "xr_util.h"
 
@@ -457,6 +458,54 @@ static Napi::Value ProbeHeadset(const Napi::CallbackInfo& info)
 	return info.Env().Undefined();
 }
 
+struct SwipeEvent
+{
+	std::string type;
+	bool back;
+	double progress;
+};
+
+// swipeStart(onEvent): onEvent({ type, back, progress }) for each two-finger swipe step (see swipe.h).
+static Napi::Value SwipeStart(const Napi::CallbackInfo& info)
+{
+	Napi::Env env = info.Env();
+	if (info.Length() < 1 || !info[0].IsFunction())
+	{
+		Napi::TypeError::New(env, "swipeStart(onEvent) needs a callback").ThrowAsJavaScriptException();
+		return env.Undefined();
+	}
+
+	auto tsfn = std::make_shared<Napi::ThreadSafeFunction>(
+		Napi::ThreadSafeFunction::New(env, info[0].As<Napi::Function>(), "tidepool-swipe", 0, 1));
+	// Keeps no event loop alive by itself.
+	tsfn->Unref(env);
+	swipe::start([tsfn](const std::string& type, bool back, double progress)
+	{
+		auto* ev = new SwipeEvent { type, back, progress };
+		napi_status status = tsfn->NonBlockingCall(ev, [](Napi::Env env, Napi::Function callback, SwipeEvent* ev)
+		{
+			Napi::Object obj = Napi::Object::New(env);
+			obj.Set("type", ev->type);
+			obj.Set("back", ev->back);
+			obj.Set("progress", ev->progress);
+			delete ev;
+			callback.Call({ obj });
+		});
+
+		if (status != napi_ok)
+		{
+			delete ev;
+		}
+	});
+	return env.Undefined();
+}
+
+static Napi::Value SetSwipeEdges(const Napi::CallbackInfo& info)
+{
+	swipe::setEdges(info.Length() > 0 && info[0].ToBoolean(), info.Length() > 1 && info[1].ToBoolean());
+	return info.Env().Undefined();
+}
+
 static Napi::Value PageViewScale(const Napi::CallbackInfo& info)
 {
 	return Napi::Number::New(info.Env(), pageview::scale());
@@ -484,6 +533,8 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports)
 	exports.Set("setGlass", Napi::Function::New(env, SetGlass));
 	exports.Set("captureWindow", Napi::Function::New(env, CaptureWindow));
 	exports.Set("probeHeadset", Napi::Function::New(env, ProbeHeadset));
+	exports.Set("swipeStart", Napi::Function::New(env, SwipeStart));
+	exports.Set("setSwipeEdges", Napi::Function::New(env, SetSwipeEdges));
 	exports.Set("applyHaptic", Napi::Function::New(env, ApplyHaptic));
 	exports.Set("inspectSurface", Napi::Function::New(env, InspectSurface));
 	exports.Set("submitSurface", Napi::Function::New(env, SubmitSurface));
