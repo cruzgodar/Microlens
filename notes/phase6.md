@@ -385,3 +385,9 @@ at 100%), refresh rate left to the headset.
 - The project, app, bundle (`com.cruzgodar.microlens`), addon (`microlens_xr`), IPC channels, environment variables (`MICROLENS_*`) and harness (`scripts/test/microlens.sh`) are now Microlens. Older notes were updated to the new name.
 - **Icon.** `resources/Microlens.icon` (Icon Composer). The packager compiles it with actool into `Assets.car` (`CFBundleIconName`, macOS 26's layered icon); `scripts/package.sh` also compiles an `.icns` from it for `CFBundleIconFile`. Needs Xcode 26 or later.
 - **Profile.** userData moved from `~/Library/Application Support/tidepool` to `…/microlens`. On the first run, `app/migrate.ts` copies the old profile (cookies, storage, saved state, without caches) and renames `tidepool-state.json`.
+
+# 1.0 release setup (2026-12-06)
+
+- Version 1.0.0, MIT license (`LICENSE`), `README.md` (how it works, WiVRn setup). `LSMinimumSystemVersion` is 26.0 (`resources/Info.plist`, merged in by the packager), since the toolbar's glass needs macOS 26.
+- **Signing.** `scripts/package.sh` hands the app to `scripts/sign.mjs`, which signs inside out with `@electron/osx-sign`, the hardened runtime and `resources/entitlements.plist`: V8's JIT (`allow-jit`, `allow-unsigned-executable-memory`), and `disable-library-validation`, because the OpenXR loader loads WiVRn's runtime library, which isn't signed by us. It uses the keychain's Developer ID Application identity (or `MICROLENS_SIGN_IDENTITY`, a name or SHA-1), then notarizes with `@electron/notarize` and the notarytool keychain profile `microlens`, staples, and checks with `spctl`. Without a Developer ID it signs ad hoc. Tested by signing with an Apple Development identity: the addon and pages load under the hardened runtime.
+- The package step also writes `out/Microlens-<version>-arm64.zip` (with `ditto`), and puts `LICENSE` and `ThirdPartyNotices.txt` (IWER, gl-matrix, webxr-layers-polyfill, the OpenXR loader) in the app's Resources.
