@@ -49,6 +49,22 @@ function isExecutable(file: string): boolean
 	}
 }
 
+// The Quest among adb's devices (another Android device may be plugged in too): its serial once USB debugging is
+// allowed, or whether one is waiting for that. An unknown model counts, as long as it's the only device.
+async function findQuest(adb: string): Promise<{ serial?: string; unauthorized: boolean }>
+{
+	const { stdout } = await run(adb, ["devices", "-l"], { timeout: 3000 });
+	const devices = stdout.split("\n").slice(1).map((line) => line.trim().split(/\s+/)).filter((fields) => fields.length >= 2);
+	const isQuest = (fields: string[]) => fields.some((field) => /^(model:Quest|product:(eureka|hollywood|seacliff|panther))/i.test(field));
+	const quests = devices.filter(isQuest);
+	const candidates = quests.length > 0 ? quests : devices.length === 1 ? devices : [];
+	return {
+		serial: candidates.find((fields) => fields[1] === "device")?.[0],
+		// adb doesn't list the model of a device waiting for USB debugging to be allowed.
+		unauthorized: devices.some((fields) => fields[1] === "unauthorized") && !candidates.some((fields) => fields[1] === "device"),
+	};
+}
+
 // Whether a Quest is plugged in over USB (with USB debugging allowed or waiting to be), as adb sees it, and whether
 // it's on someone's head (its proximity sensor; undefined when adb can't ask).
 export async function usbHeadset(): Promise<{ present: boolean; worn?: boolean }>
@@ -61,16 +77,14 @@ export async function usbHeadset(): Promise<{ present: boolean; worn?: boolean }
 
 	try
 	{
-		const { stdout } = await run(adb, ["devices"], { timeout: 3000 });
-		const devices = stdout.split("\n").slice(1).map((line) => line.trim().split(/\s+/)).filter((fields) => fields.length >= 2);
-		const ready = devices.find((fields) => fields[1] === "device");
-		if (!ready)
+		const quest = await findQuest(adb);
+		if (!quest.serial)
 		{
-			return { present: devices.some((fields) => fields[1] === "unauthorized") };
+			return { present: quest.unauthorized };
 		}
 
 		// The headset's power manager: HEADSET_MOUNTED while worn (else HEADSET_UNMOUNTED, then STANDBY once asleep).
-		const { stdout: power } = await run(adb, ["-s", ready[0], "shell", "dumpsys vrpowermanager | grep -m1 '^State:'"], { timeout: 3000 });
+		const { stdout: power } = await run(adb, ["-s", quest.serial, "shell", "dumpsys vrpowermanager | grep -m1 '^State:'"], { timeout: 3000 });
 		const state = /^State:\s*(\S+)/m.exec(power)?.[1];
 		return { present: true, worn: state ? state === "HEADSET_MOUNTED" : undefined };
 	}
@@ -114,16 +128,18 @@ export async function prepareHeadset(): Promise<void>
 		return;
 	}
 
+	let serial: string | undefined;
 	try
 	{
-		const { stdout } = await run(adb, ["get-state"], { timeout: 5000 });
-		if (stdout.trim() !== "device")
-		{
-			throw new Error(stdout.trim());
-		}
+		serial = (await findQuest(adb)).serial;
 	}
 
 	catch
+	{
+		// adb failed: as if there's no Quest
+	}
+
+	if (!serial)
 	{
 		log("Quest not connected over USB (plug it in and allow USB debugging); WiVRn can still connect over Wi-Fi");
 		return;
@@ -131,9 +147,9 @@ export async function prepareHeadset(): Promise<void>
 
 	try
 	{
-		await run(adb, ["reverse", "tcp:9757", "tcp:9757"], { timeout: 5000 });
+		await run(adb, ["-s", serial, "reverse", "tcp:9757", "tcp:9757"], { timeout: 5000 });
 		log("adb reverse tcp:9757 (WiVRn) ok");
-		await run(adb, ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "wivrn+tcp://localhost", "org.meumeu.wivrn.github"], { timeout: 5000 });
+		await run(adb, ["-s", serial, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "wivrn+tcp://localhost", "org.meumeu.wivrn.github"], { timeout: 5000 });
 		log("WiVRn client started on the headset");
 	}
 

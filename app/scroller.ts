@@ -34,6 +34,8 @@ export function createScroller(deps: ScrollerDeps): (event: ShellInputEvent) => 
 	let hover = 0;
 	// While dragging a knob: its axis, and where along the knob it was grabbed (points).
 	let drag: { axis: number; grab: number } | null = null;
+	// Whether the button that's down was pressed on a bar's track (its release is ours too) or in the page.
+	let press: "track" | "page" | null = null;
 
 	// One axis's knob, in points along the page area: start and length; null if it doesn't scroll.
 	function knob(axis: number): { at: number; length: number; track: number; range: number; scale: number } | null
@@ -129,10 +131,19 @@ export function createScroller(deps: ScrollerDeps): (event: ShellInputEvent) => 
 			return false;
 		}
 
+		if (event.type === "mouseUp")
+		{
+			const mine = press === "track";
+			press = null;
+			setHover(axisAt(x, y));
+			return mine;
+		}
+
 		const axis = axisAt(x, y);
 		if (event.type === "mouseMove" || event.type === "mouseEnter")
 		{
-			setHover(axis);
+			// A drag in the page doesn't widen a bar it passes over.
+			setHover(press === "page" ? 0 : axis);
 			return false;
 		}
 
@@ -147,6 +158,7 @@ export function createScroller(deps: ScrollerDeps): (event: ShellInputEvent) => 
 
 			else
 			{
+				press = "track";
 				// A page toward the click, as AppKit's default.
 				const m = deps.metrics()!;
 				const scroll = axis === 1 ? m.y : m.x;
@@ -157,6 +169,11 @@ export function createScroller(deps: ScrollerDeps): (event: ShellInputEvent) => 
 			return true;
 		}
 
-		return event.type === "mouseUp" && axis !== 0;
+		if (event.type === "mouseDown")
+		{
+			press = "page";
+		}
+
+		return false;
 	};
 }

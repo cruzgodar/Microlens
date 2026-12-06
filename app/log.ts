@@ -15,6 +15,21 @@ const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate()
 
 fs.mkdirSync(logDir, { recursive: true });
 
+// Keeps the newest 30 run logs.
+try
+{
+	const runs = fs.readdirSync(logDir).filter((name) => /^run-\d{8}-\d{6}\.txt$/.test(name)).sort();
+	for (const name of runs.slice(0, Math.max(0, runs.length - 29)))
+	{
+		fs.rmSync(path.join(logDir, name), { force: true });
+	}
+}
+
+catch
+{
+	// keep them
+}
+
 export const logFilePath = path.join(logDir, `run-${stamp}.txt`);
 
 // Synchronous writes so nothing is lost when the app exits right after logging.

@@ -439,8 +439,15 @@ EventTarget.prototype.addEventListener = function (this: EventTarget, type: stri
 		return addEventListener.call(this, type, listener, options);
 	}
 
+	const signal = typeof options === "object" ? options.signal : undefined;
+	if (signal?.aborted)
+	{
+		return undefined;
+	}
+
 	const key = listenerKey(type, listener, options);
 	const documentLevel = isDocumentLevel(this);
+	const once = typeof options === "object" && Boolean(options.once);
 	const passive = typeof options === "object" ? options.passive : undefined;
 	if (documentLevel ? passive === false : passive !== true)
 	{
@@ -454,8 +461,11 @@ EventTarget.prototype.addEventListener = function (this: EventTarget, type: stri
 		keys.add(key);
 	}
 
-	if (documentLevel)
+	const target = this;
+	// The document level's listeners hear every scroll, so they're only wrapped to keep track of once.
+	if (documentLevel && !once)
 	{
+		signal?.addEventListener("abort", () => wheelListeners.get(target)?.delete(key), { once: true });
 		return addEventListener.call(this, type, listener, options);
 	}
 
@@ -471,24 +481,34 @@ EventTarget.prototype.addEventListener = function (this: EventTarget, type: stri
 		return undefined;
 	}
 
-	const target = this;
+	// once and signal are handled here rather than by the browser: a wrapper skipped while unlatched isn't used up,
+	// and a removed one is forgotten (else adding it again would do nothing).
+	const wrapperMap = wrappers;
+	const capture = typeof options === "boolean" ? options : Boolean(options?.capture);
 	const wrapper = function (this: unknown, event: Event)
 	{
-		if (!latchedToHandler)
+		if (!documentLevel && !latchedToHandler)
 		{
 			return;
 		}
 
-		if (typeof options === "object" && options.once)
+		if (once)
 		{
-			wrappers.delete(key);
-			wheelListeners.get(target)?.delete(key);
+			forget();
 		}
 
 		return typeof listener === "function" ? listener.call(this, event) : listener.handleEvent(event);
 	};
+	function forget(): void
+	{
+		wrapperMap.delete(key);
+		wheelListeners.get(target)?.delete(key);
+		removeEventListener.call(target, type, wrapper, capture);
+	}
+
 	wrappers.set(key, wrapper);
-	return addEventListener.call(this, type, wrapper, options);
+	signal?.addEventListener("abort", forget, { once: true });
+	return addEventListener.call(this, type, wrapper, typeof options === "object" ? { capture, passive } : options);
 };
 
 EventTarget.prototype.removeEventListener = function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions)
@@ -546,9 +566,24 @@ function wheelHandlers(from: Node | null): { anyElement: boolean; element: boole
 	return found;
 }
 
+// The node under the mouse, from the last mouse or wheel event; looked up again (a layout) only once something
+// scrolled under it.
+let pointerTarget: Node | null = null;
+
 function pointed(): Node | null
 {
-	return pointerX < 0 ? null : document.elementFromPoint(pointerX, pointerY);
+	if (!pointerTarget && pointerX >= 0)
+	{
+		pointerTarget = document.elementFromPoint(pointerX, pointerY);
+	}
+
+	return pointerTarget;
+}
+
+function eventTarget(event: Event): Node | null
+{
+	const target = event.composedPath()[0];
+	return target instanceof Node ? target : null;
 }
 
 // What main hears: whether the page itself takes scrolls under the mouse now (so no swipes or rubber-banding there).
@@ -582,6 +617,7 @@ addEventListener.call(window, "wheel", (event: Event) =>
 	const now = performance.now();
 	pointerX = wheel.clientX;
 	pointerY = wheel.clientY;
+	pointerTarget = eventTarget(wheel);
 	if (now - lastWheel >= sequenceGap)
 	{
 		const handlers = wheelHandlers(wheel.target as Node);
@@ -597,14 +633,28 @@ addEventListener.call(window, "wheel", (event: Event) =>
 addEventListener.call(window, "scroll", () =>
 {
 	lastScroll = performance.now();
+	pointerTarget = null;
 	reportWheelHandled();
 }, { capture: true, passive: true });
 
+// Mouse moves are reported once a frame, and only when the mouse is over another node.
+let moveQueued = false;
 addEventListener.call(window, "mousemove", (event: Event) =>
 {
 	pointerX = (event as MouseEvent).clientX;
 	pointerY = (event as MouseEvent).clientY;
-	reportWheelHandled();
+	const target = eventTarget(event);
+	if (target !== pointerTarget && !moveQueued)
+	{
+		moveQueued = true;
+		requestAnimationFrame(() =>
+		{
+			moveQueued = false;
+			reportWheelHandled();
+		});
+	}
+
+	pointerTarget = target;
 }, { capture: true, passive: true });
 
 // Log what the page asks for, and notice when a session starts.

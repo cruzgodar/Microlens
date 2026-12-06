@@ -299,7 +299,7 @@ urlInput.addEventListener("input", (event) =>
 	const deleting = (event as InputEvent).inputType?.startsWith("delete") ?? false;
 	const atEnd = urlInput.selectionStart === urlInput.value.length;
 	typed = urlInput.value;
-	updateSuggestions(!deleting);
+	updateSuggestions(!deleting && atEnd);
 	if (!deleting && atEnd)
 	{
 		showTyped();

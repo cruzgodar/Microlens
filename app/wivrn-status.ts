@@ -212,12 +212,23 @@ class Connection
 
 	async open(): Promise<void>
 	{
-		await new Promise<void>((resolve, reject) =>
+		// A bus that never answers is given up on after a second, as calls are.
+		const timer = setTimeout(() => this.close(), 1000);
+		try
 		{
-			this.onAuth = { resolve, reject };
-			const uid = Buffer.from(String(process.getuid?.() ?? 0), "ascii").toString("hex");
-			this.socket.write(Buffer.concat([Buffer.from([0]), Buffer.from(`AUTH EXTERNAL ${uid}\r\n`, "ascii")]));
-		});
+			await new Promise<void>((resolve, reject) =>
+			{
+				this.onAuth = { resolve, reject };
+				const uid = Buffer.from(String(process.getuid?.() ?? 0), "ascii").toString("hex");
+				this.socket.write(Buffer.concat([Buffer.from([0]), Buffer.from(`AUTH EXTERNAL ${uid}\r\n`, "ascii")]));
+			});
+		}
+
+		finally
+		{
+			clearTimeout(timer);
+		}
+
 		await this.call({ destination: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "Hello" });
 	}
 
@@ -335,8 +346,61 @@ function findBus(): string | undefined
 	}
 }
 
+// The open connection, and the one being opened (callers meanwhile wait for it rather than opening their own).
 let connection: Connection | undefined;
 let connectionBus = "";
+let opening: { bus: string; ready: Promise<Connection> } | undefined;
+
+function connect(bus: string): Promise<Connection>
+{
+	if (connection && !connection.closed && connectionBus === bus)
+	{
+		return Promise.resolve(connection);
+	}
+
+	if (opening?.bus === bus)
+	{
+		return opening.ready;
+	}
+
+	connection?.close();
+	connection = undefined;
+	const next = new Connection(bus);
+	const attempt = {
+		bus,
+		ready: next.open()
+			.then(() =>
+			{
+				// Dropped meanwhile (closeStatus, or a newer bus): closed, so its callers get an error.
+				if (opening === attempt)
+				{
+					connection = next;
+					connectionBus = bus;
+				}
+
+				else
+				{
+					next.close();
+				}
+
+				return next;
+			})
+			.catch((error: unknown) =>
+			{
+				next.close();
+				throw error;
+			})
+			.finally(() =>
+			{
+				if (opening === attempt)
+				{
+					opening = undefined;
+				}
+			}),
+	};
+	opening = attempt;
+	return attempt.ready;
+}
 
 // false when WiVRn isn't running (no bus, or no server on it); undefined only for an answer this doesn't understand
 // (WiVRn has changed its interface).
@@ -345,22 +409,13 @@ export async function headsetConnected(): Promise<boolean | undefined>
 	const bus = findBus();
 	if (!bus)
 	{
-		connection?.close();
-		connection = undefined;
+		closeStatus();
 		return false;
 	}
 
 	try
 	{
-		if (!connection || connection.closed || connectionBus !== bus)
-		{
-			connection?.close();
-			connection = new Connection(bus);
-			connectionBus = bus;
-			await connection.open();
-		}
-
-		const reply = await connection.call({
+		const reply = await (await connect(bus)).call({
 			destination: "io.github.wivrn.Server",
 			path: "/io/github/wivrn/Server",
 			interface: "org.freedesktop.DBus.Properties",
@@ -385,8 +440,7 @@ export async function headsetConnected(): Promise<boolean | undefined>
 	catch
 	{
 		// A bus left behind by a WiVRn that has quit.
-		connection?.close();
-		connection = undefined;
+		closeStatus();
 		return false;
 	}
 }
@@ -395,4 +449,5 @@ export function closeStatus(): void
 {
 	connection?.close();
 	connection = undefined;
+	opening = undefined;
 }

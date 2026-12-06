@@ -3,7 +3,7 @@
 // (--url=..., else the last URL, else test-pages/stereo-colors.html) in a hidden offscreen window shown in the browser
 // window's page area. --no-xr skips OpenXR (browser only, for working without the headset).
 import "./migrate";
-import { app, dialog, Menu, MenuItemConstructorOptions, nativeTheme, powerSaveBlocker, screen, WebContents } from "electron";
+import { app, dialog, Menu, MenuItemConstructorOptions, nativeTheme, powerSaveBlocker, screen, shell as electronShell, WebContents } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -645,12 +645,15 @@ function cannotConnect(): Promise<void>
 // The headset session's state once it's running (frames are being shown in the headset).
 const runningStates = new Set(["SYNCHRONIZED", "VISIBLE", "FOCUSED"]);
 let headsetSessionEnded = false;
+// Counts headset sessions started for the page, so a stale check doesn't stop a later one.
+let headsetSessionId = 0;
 
 // Starts the headset session for the page and waits up to 10 s for it to run, so the page only enters VR once the
 // headset shows it. Stopped again if it doesn't run, or if the page doesn't then start its own session.
 async function startHeadsetSession(): Promise<boolean>
 {
 	headsetSessionEnded = false;
+	const id = ++headsetSessionId;
 	addon.setPageXrActive(true);
 	const deadline = Date.now() + 10000;
 	while (!runningStates.has(headsetState) && !headsetSessionEnded && Date.now() < deadline && !quitting)
@@ -671,7 +674,7 @@ async function startHeadsetSession(): Promise<boolean>
 
 	setTimeout(() =>
 	{
-		if (!pageInXr)
+		if (!pageInXr && id === headsetSessionId)
 		{
 			log("the page didn't start its WebXR session after the headset's started; stopping the headset session");
 			addon.setPageXrActive(false);
@@ -1150,6 +1153,26 @@ function requestQuit(reason: string): void
 	}, stopTimeoutMs).unref();
 }
 
+// Says why Microlens can't start (WiVRn missing, or its OpenXR runtime didn't load) before it quits.
+async function noRuntime(): Promise<void>
+{
+	const missing = !fs.existsSync(process.env.XR_RUNTIME_JSON ?? wivrnManifest);
+	const { response } = await dialog.showMessageBox({
+		type: "warning",
+		message: missing ? "WiVRn isn't installed." : "WiVRn couldn't be loaded.",
+		detail: missing
+			? "Microlens shows pages in the headset through WiVRn. Install WiVRn for macOS in the Applications folder, then open Microlens again."
+			: `Microlens couldn't load WiVRn's OpenXR runtime. Reinstalling WiVRn for macOS may fix this. The log has details:\n${logFilePath}`,
+		buttons: ["Download WiVRn", "Quit"],
+		defaultId: 0,
+		cancelId: 1,
+	});
+	if (response === 0)
+	{
+		await electronShell.openExternal("https://github.com/orchardxr/wivrn-macos/releases");
+	}
+}
+
 app.whenReady().then(async () =>
 {
 	try
@@ -1157,6 +1180,7 @@ app.whenReady().then(async () =>
 		if (!checkEnvironment() && !noXr)
 		{
 			log("no usable OpenXR runtime, quitting");
+			await noRuntime();
 			app.exit(1);
 			return;
 		}

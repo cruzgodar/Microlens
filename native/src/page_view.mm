@@ -7,6 +7,7 @@
 #include "page_view.h"
 
 #include <algorithm>
+#include <vector>
 #include <dlfcn.h>
 #include <objc/message.h>
 
@@ -228,8 +229,10 @@ namespace
 		double now = CACurrentMediaTime();
 		bool scrollsY = g_metrics.contentHeight > g_metrics.viewHeight + 1;
 		bool scrollsX = g_metrics.contentWidth > g_metrics.viewWidth + 1;
-		bool showY = scrollsY && (g_overY != 0 || g_scrollerHover == 1 || now - g_activeY < 1);
-		bool showX = scrollsX && (g_overX != 0 || g_scrollerHover == 2 || now - g_activeX < 1);
+		// "Show scroll bars: Always" (General settings, or a mouse without a trackpad): shown wide all the time.
+		bool always = NSScroller.preferredScrollerStyle == NSScrollerStyleLegacy;
+		bool showY = scrollsY && (always || g_overY != 0 || g_scrollerHover == 1 || now - g_activeY < 1);
+		bool showX = scrollsX && (always || g_overX != 0 || g_scrollerHover == 2 || now - g_activeX < 1);
 		double gray = g_metrics.dark ? 1 : 0;
 		CGColorRef knob = CGColorCreateSRGB(gray, gray, gray, 0.5);
 		CGColorRef track = CGColorCreateSRGB(g_metrics.dark ? 0.12 : 0.98, g_metrics.dark ? 0.12 : 0.98, g_metrics.dark ? 0.12 : 0.98, 0.8);
@@ -261,7 +264,7 @@ namespace
 		double knobLength = 0;
 		if (showY)
 		{
-			bool wide = g_scrollerHover == 1;
+			bool wide = always || g_scrollerHover == 1;
 			double thickness = wide ? 11 : 7;
 			double margin = wide ? 2.5 : 3;
 			place(g_metrics.y, g_metrics.contentHeight, g_metrics.viewHeight, size.height, g_overY, at, knobLength);
@@ -273,7 +276,7 @@ namespace
 
 		if (showX)
 		{
-			bool wide = g_scrollerHover == 2;
+			bool wide = always || g_scrollerHover == 2;
 			double thickness = wide ? 11 : 7;
 			double margin = wide ? 2.5 : 3;
 			place(g_metrics.x, g_metrics.contentWidth, g_metrics.viewWidth, size.width - (showY ? zone : 0), g_overX, at, knobLength);
@@ -337,27 +340,67 @@ namespace
 	CALayer* g_content = nil;
 	id<MTLDevice> g_device = nil;
 	id<MTLCommandQueue> g_queue = nil;
+	// The left eye mirror's copies, and their textures.
 	IOSurfaceRef g_pool[poolSize] = {};
+	id<MTLTexture> g_poolTextures[poolSize] = {};
 	size_t g_poolWidth = 0;
 	size_t g_poolHeight = 0;
 	int g_next = 0;
 	uint64_t g_shown = 0; // copies started; a finished copy is only shown if no newer one was started
 	CFTimeInterval g_lastEye = 0;
+	// The surface on screen, kept in use (so it isn't refilled) until another replaces it.
+	IOSurfaceRef g_displayed = nullptr;
+	// Textures of the paints' copies the mirror reads (a few, reused in turn; see surface_blit.mm).
+	struct SourceTexture
+	{
+		IOSurfaceRef surface = nullptr;
+		id<MTLTexture> texture = nil;
+		uint64_t used = 0;
+	};
+	std::vector<SourceTexture> g_sources;
+	uint64_t g_sourceUses = 0;
+
+	void setDisplayed(IOSurfaceRef surface)
+	{
+		if (surface == g_displayed)
+		{
+			return;
+		}
+
+		if (surface)
+		{
+			CFRetain(surface);
+			IOSurfaceIncrementUseCount(surface);
+		}
+
+		if (g_displayed)
+		{
+			IOSurfaceDecrementUseCount(g_displayed);
+			CFRelease(g_displayed);
+		}
+
+		g_displayed = surface;
+	}
 
 	void releasePool()
 	{
-		for (IOSurfaceRef& s : g_pool)
+		for (int i = 0; i < poolSize; i++)
 		{
-			if (s)
+			if (g_pool[i])
 			{
-				CFRelease(s);
-				s = nullptr;
+				CFRelease(g_pool[i]);
+				g_pool[i] = nullptr;
 			}
+
+			g_poolTextures[i] = nil;
 		}
 
+		g_sources.clear();
 		g_poolWidth = 0;
 		g_poolHeight = 0;
 	}
+
+	id<MTLTexture> wrap(IOSurfaceRef surface, MTLTextureUsage usage);
 
 	bool makePool(IOSurfaceRef like, size_t w, size_t h)
 	{
@@ -394,6 +437,16 @@ namespace
 			CFRelease(colorSpace);
 		}
 
+		for (int i = 0; i < poolSize; i++)
+		{
+			g_poolTextures[i] = wrap(g_pool[i], MTLTextureUsageShaderWrite);
+			if (!g_poolTextures[i])
+			{
+				releasePool();
+				return false;
+			}
+		}
+
 		g_poolWidth = w;
 		g_poolHeight = h;
 		return true;
@@ -424,6 +477,86 @@ namespace
 		d.usage = usage;
 		d.storageMode = MTLStorageModeShared;
 		return [g_device newTextureWithDescriptor:d iosurface:surface plane:0];
+	}
+
+	id<MTLTexture> sourceTexture(IOSurfaceRef surface)
+	{
+		SourceTexture* oldest = nullptr;
+		for (size_t i = g_sources.size(); i-- > 0;)
+		{
+			SourceTexture& t = g_sources[i];
+			if (t.surface == surface)
+			{
+				t.used = ++g_sourceUses;
+				return t.texture;
+			}
+
+			// Another size: the page was resized, so it won't paint there again.
+			if (IOSurfaceGetWidth(t.surface) != IOSurfaceGetWidth(surface) || IOSurfaceGetHeight(t.surface) != IOSurfaceGetHeight(surface))
+			{
+				g_sources.erase(g_sources.begin() + i);
+			}
+		}
+
+		for (SourceTexture& t : g_sources)
+		{
+			if (!oldest || t.used < oldest->used)
+			{
+				oldest = &t;
+			}
+		}
+
+		id<MTLTexture> texture = wrap(surface, MTLTextureUsageShaderRead);
+		if (!texture)
+		{
+			return nil;
+		}
+
+		if (g_sources.size() >= 8 && oldest)
+		{
+			*oldest = { surface, texture, ++g_sourceUses };
+		}
+
+		else
+		{
+			g_sources.push_back({ surface, texture, ++g_sourceUses });
+		}
+
+		return texture;
+	}
+
+	// Puts a surface on screen: the left eye filling the area, or the page at its pixel size.
+	void present(IOSurfaceRef surface, bool leftEye, size_t w, size_t h)
+	{
+		if (!g_content)
+		{
+			return;
+		}
+
+		[CATransaction begin];
+		[CATransaction setDisableActions:YES];
+		CGSize area = g_content.superlayer.bounds.size;
+		if (leftEye)
+		{
+			// Filling the area, centered (the root clips the overflow).
+			CGFloat fit = std::max(area.width / std::max<CGFloat>(1, w), area.height / std::max<CGFloat>(1, h));
+			CGSize shown = CGSizeMake(w * fit, h * fit);
+			g_content.frame = CGRectMake((area.width - shown.width) / 2, (area.height - shown.height) / 2, shown.width, shown.height);
+			g_content.superlayer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+		}
+
+		else
+		{
+			// At its pixel size, pinned to the top-left corner.
+			CGFloat s = g_view && g_view.window ? g_view.window.backingScaleFactor : 1;
+			CGSize size = CGSizeMake(w / s, h / s);
+			g_content.frame = CGRectMake(0, area.height - size.height, size.width, size.height);
+			g_content.superlayer.backgroundColor = g_overscrollColor ?: CGColorGetConstantColor(kCGColorWhite);
+		}
+
+		g_content.contents = (__bridge id)surface;
+		[CATransaction commit];
+		setDisplayed(surface);
 	}
 }
 
@@ -472,6 +605,16 @@ namespace pageview
 		for (CALayer* layer in @[g_trackX, g_trackY, g_thumbX, g_thumbY])
 		{
 			[g_scrollers.layer addSublayer:layer];
+		}
+
+		static id styleObserver = nil;
+		if (!styleObserver)
+		{
+			styleObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSPreferredScrollerStyleDidChangeNotification
+				object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*)
+			{
+				layoutThumbs();
+			}];
 		}
 
 		g_glassLayer = [[TPPageView alloc] initWithFrame:parent.bounds];
@@ -833,13 +976,17 @@ namespace pageview
 
 		size_t w = IOSurfaceGetWidth(surface);
 		size_t h = IOSurfaceGetHeight(surface);
-		if (leftEye)
+		if (!leftEye)
 		{
-			g_lastEye = now;
-			w /= 2;
-			h = h > 1 ? h - 1 : h;
+			// The paint's own copy (see surface_blit.mm) is shown as is: nothing refills it while it's on screen.
+			g_shown++;
+			present(surface, false, w, h);
+			return;
 		}
 
+		g_lastEye = now;
+		w /= 2;
+		h = h > 1 ? h - 1 : h;
 		if (w != g_poolWidth || h != g_poolHeight)
 		{
 			if (!makePool(surface, w, h))
@@ -848,11 +995,26 @@ namespace pageview
 			}
 		}
 
-		IOSurfaceRef target = g_pool[g_next];
-		g_next = (g_next + 1) % poolSize;
+		// A copy not on screen (nor still being composited); none free skips this frame.
+		int slot = -1;
+		for (int i = 0; i < poolSize && slot < 0; i++)
+		{
+			int candidate = (g_next + i) % poolSize;
+			if (!IOSurfaceIsInUse(g_pool[candidate]))
+			{
+				slot = candidate;
+			}
+		}
 
-		id<MTLTexture> src = wrap(surface, MTLTextureUsageShaderRead);
-		id<MTLTexture> dst = wrap(target, MTLTextureUsageShaderWrite);
+		if (slot < 0)
+		{
+			return;
+		}
+
+		g_next = (slot + 1) % poolSize;
+		IOSurfaceRef target = g_pool[slot];
+		id<MTLTexture> src = sourceTexture(surface);
+		id<MTLTexture> dst = g_poolTextures[slot];
 		if (!src || !dst)
 		{
 			return;
@@ -865,38 +1027,19 @@ namespace pageview
 		[blit endEncoding];
 
 		uint64_t copy = ++g_shown;
+		// In use while it's being filled, too.
 		CFRetain(target);
-		CGFloat s = scale();
-		CGSize size = CGSizeMake(w / s, h / s);
+		IOSurfaceIncrementUseCount(target);
 		[cb addCompletedHandler:^(id<MTLCommandBuffer>)
 		{
 			dispatch_async(dispatch_get_main_queue(), ^
 			{
-				if (copy == g_shown && g_content)
+				if (copy == g_shown)
 				{
-					[CATransaction begin];
-					[CATransaction setDisableActions:YES];
-					CGSize area = g_content.superlayer.bounds.size;
-					if (leftEye)
-					{
-						// Filling the area, centered (the root clips the overflow).
-						CGFloat fit = std::max(area.width / std::max<CGFloat>(1, w), area.height / std::max<CGFloat>(1, h));
-						CGSize shown = CGSizeMake(w * fit, h * fit);
-						g_content.frame = CGRectMake((area.width - shown.width) / 2, (area.height - shown.height) / 2, shown.width, shown.height);
-						g_content.superlayer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
-					}
-
-					else
-					{
-						// At its pixel size, pinned to the top-left corner.
-						g_content.frame = CGRectMake(0, area.height - size.height, size.width, size.height);
-						g_content.superlayer.backgroundColor = g_overscrollColor ?: CGColorGetConstantColor(kCGColorWhite);
-					}
-
-					g_content.contents = (__bridge id)target;
-					[CATransaction commit];
+					present(target, true, w, h);
 				}
 
+				IOSurfaceDecrementUseCount(target);
 				CFRelease(target);
 			});
 		}];
@@ -920,6 +1063,7 @@ namespace pageview
 			if (hidden)
 			{
 				g_content.contents = nil;
+				setDisplayed(nullptr);
 				releasePool();
 			}
 		}
@@ -954,6 +1098,7 @@ namespace pageview
 		g_glassLayer = nil;
 		g_glass = nil;
 		g_content = nil;
+		setDisplayed(nullptr);
 		releasePool();
 	}
 }

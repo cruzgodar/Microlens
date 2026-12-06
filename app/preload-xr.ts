@@ -83,6 +83,9 @@ else
 // something scrolled, even unchanged: main assumes the page left an edge as soon as it scrolls away from it.
 let pointed: Element | null = null;
 let pinnedQueued = false;
+// A report queued only by the mouse moving onto another element is sent only if it changed.
+let pinnedNeeded = false;
+let lastPinned = "";
 // From the page's main world (see xr-page.ts).
 let wheelHandled = false;
 
@@ -154,10 +157,23 @@ function reportPinned(): void
 	const doc = document.scrollingElement ?? document.documentElement;
 	const scroll = { x: doc.scrollLeft, y: doc.scrollTop, width: doc.scrollWidth, height: doc.scrollHeight, viewWidth: doc.clientWidth, viewHeight: doc.clientHeight };
 	const message: PinnedMessage = { version: PROTOCOL_VERSION, ...pinned, scrollsX, background: backgroundOf(), wheelHandled, scroll };
-	ipcRenderer.send(Channels.pinned, message);
+	const json = JSON.stringify(message);
+	if (pinnedNeeded || json !== lastPinned)
+	{
+		ipcRenderer.send(Channels.pinned, message);
+	}
+
+	pinnedNeeded = false;
+	lastPinned = json;
 }
 
 function queuePinned(): void
+{
+	pinnedNeeded = true;
+	queueReport();
+}
+
+function queueReport(): void
 {
 	if (!pinnedQueued)
 	{
@@ -168,8 +184,12 @@ function queuePinned(): void
 
 window.addEventListener("mousemove", (event) =>
 {
-	pointed = event.target instanceof Element ? event.target : null;
-	queuePinned();
+	const target = event.target instanceof Element ? event.target : null;
+	if (target !== pointed)
+	{
+		pointed = target;
+		queueReport();
+	}
 }, { capture: true, passive: true });
 window.addEventListener("scroll", queuePinned, { capture: true, passive: true });
 window.addEventListener("wheel", queuePinned, { capture: true, passive: true });

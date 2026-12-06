@@ -520,9 +520,30 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 		}
 	});
 
+	// Up to 50 page console lines a second, each cut to 2000 characters: a page logging every frame would otherwise
+	// spend the main thread on log writes.
+	let consoleWindow = { start: 0, lines: 0, dropped: 0 };
 	win.webContents.on("console-message", (details) =>
 	{
-		log(`[page ${details.level}] ${details.message}`);
+		const now = Date.now();
+		if (now - consoleWindow.start >= 1000)
+		{
+			if (consoleWindow.dropped)
+			{
+				log(`[page] ${consoleWindow.dropped} more console messages not logged`);
+			}
+
+			consoleWindow = { start: now, lines: 0, dropped: 0 };
+		}
+
+		if (++consoleWindow.lines > 50)
+		{
+			consoleWindow.dropped++;
+			return;
+		}
+
+		const message = details.message.length > 2000 ? `${details.message.slice(0, 2000)}…` : details.message;
+		log(`[page ${details.level}] ${message}`);
 	});
 
 	win.webContents.on("did-fail-load", (_event, code, description, failedUrl, isMainFrame) =>
@@ -679,9 +700,25 @@ export function createContentWindow(options: ContentOptions): ContentWindow
 			.catch((error: unknown) => log(`page viewport query failed: ${String(error)}`));
 	});
 
+	// A crashed page leaves VR and loads again, unless it crashed within 10 s of the last reload.
+	let crashReloadAt = 0;
 	win.webContents.on("render-process-gone", (_event, details) =>
 	{
 		log(`page renderer gone: ${details.reason} (exit code ${details.exitCode})`);
+		enterGeneration++;
+		if (xrStarted)
+		{
+			xrStarted = false;
+			awaitingBrowsePaint = true;
+			onXrState(false);
+		}
+
+		if (details.reason !== "clean-exit" && !win.isDestroyed() && Date.now() - crashReloadAt > 10000)
+		{
+			crashReloadAt = Date.now();
+			resize(browse.width, browse.height, "browsing");
+			win.webContents.reload();
+		}
 	});
 
 	// Bumped by each navigation and each manual Enter VR, so a stale retry loop stops.

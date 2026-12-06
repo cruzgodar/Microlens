@@ -407,6 +407,66 @@ void surfaceReset()
 	}
 }
 
+namespace
+{
+	// The OpenXR thread's textures of the copies it reads, kept as the paint thread's are (wrapping one costs ~0.5 ms).
+	struct BlitTexture
+	{
+		IOSurfaceRef surface = nullptr;
+		id<MTLDevice> device = nil;
+		MTLPixelFormat format = MTLPixelFormatInvalid;
+		id<MTLTexture> texture = nil;
+		uint64_t used = 0;
+	};
+	std::mutex g_blitTexturesMutex;
+	std::vector<BlitTexture> g_blitTextures; // guarded by g_blitTexturesMutex
+	uint64_t g_blitUses = 0;                 // guarded by g_blitTexturesMutex
+
+	id<MTLTexture> blitTexture(id<MTLDevice> device, IOSurfaceRef surface, MTLPixelFormat format)
+	{
+		std::lock_guard<std::mutex> lock(g_blitTexturesMutex);
+		size_t width = IOSurfaceGetWidth(surface);
+		size_t height = IOSurfaceGetHeight(surface);
+		for (size_t i = g_blitTextures.size(); i-- > 0;)
+		{
+			BlitTexture& t = g_blitTextures[i];
+			if (t.surface == surface && t.device == device && t.format == format)
+			{
+				t.used = ++g_blitUses;
+				return t.texture;
+			}
+
+			// Another size: the page was resized, so its copies of that size are gone.
+			if (t.texture.width != width || t.texture.height != height)
+			{
+				g_blitTextures.erase(g_blitTextures.begin() + i);
+			}
+		}
+
+		MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:width height:height mipmapped:NO];
+		d.usage = MTLTextureUsageShaderRead;
+		d.storageMode = MTLStorageModeShared;
+		id<MTLTexture> texture = [device newTextureWithDescriptor:d iosurface:surface plane:0];
+		if (!texture)
+		{
+			return nil;
+		}
+
+		if (g_blitTextures.size() >= maxOwn + 2)
+		{
+			auto oldest = std::min_element(g_blitTextures.begin(), g_blitTextures.end(), [](const BlitTexture& a, const BlitTexture& b) { return a.used < b.used; });
+			*oldest = { surface, device, format, texture, ++g_blitUses };
+		}
+
+		else
+		{
+			g_blitTextures.push_back({ surface, device, format, texture, ++g_blitUses });
+		}
+
+		return texture;
+	}
+}
+
 std::string surfaceBlit(id<MTLDevice> device, id<MTLCommandBuffer> cb, IOSurfaceRef surface, id<MTLTexture> left,
 	id<MTLTexture> right, MTLSize& copied)
 {
@@ -422,13 +482,7 @@ std::string surfaceBlit(id<MTLDevice> device, id<MTLCommandBuffer> cb, IOSurface
 
 	NSUInteger width = IOSurfaceGetWidth(surface);
 	NSUInteger height = IOSurfaceGetHeight(surface);
-	MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:left.pixelFormat
-																			  width:width
-																			 height:height
-																		  mipmapped:NO];
-	d.usage = MTLTextureUsageShaderRead;
-	d.storageMode = MTLStorageModeShared;
-	id<MTLTexture> src = [device newTextureWithDescriptor:d iosurface:surface plane:0];
+	id<MTLTexture> src = blitTexture(device, surface, left.pixelFormat);
 	if (!src)
 	{
 		return "newTextureWithDescriptor:iosurface: failed";
