@@ -1,41 +1,30 @@
 # Microlens
 
-A Mac web browser that shows WebXR sites on a Meta Quest 3, streamed from the Mac over USB.
+Microlens is a small tool for viewing WebXR content on a Mac on a headset connected over USB. It runs a minimal web browser that vends itself as WebXR-capable, and entering VR on a site automatically connects to the headset and begins the session.
 
-## How it works
-
-Microlens is an Electron browser with a native macOS toolbar. Pages render on the Mac's GPU in a hidden Chromium window. Chromium has no WebXR backend on macOS, so Microlens injects [IWER](https://github.com/meta-quest/immersive-web-emulation-runtime) into each page as its WebXR runtime. When a site enters VR, a native addon starts an OpenXR session with [WiVRn](https://github.com/orchardxr/wivrn-macos). Each frame, the addon sends the headset and controller poses to the page. The page draws both eyes into its canvas. The addon then copies Chromium's painted IOSurface straight into the OpenXR swapchain, with no CPU round trip. WiVRn encodes the frames and streams them to the Quest, which only decodes the video and reprojects it to the current head pose. Outside VR, Microlens is an ordinary browser, and the toolbar shows whether the headset is ready.
+AI disclosure: while I've put a lot of care into the design and performance of Microlens, it is entirely vibecoded (outside of this readme and the icon). Consider yourself forewarned!
 
 ## Requirements
 
-- An Apple Silicon Mac running macOS 26 or later
-- A Meta Quest 3 with a USB-C data cable
-- [WiVRn for macOS](https://github.com/orchardxr/wivrn-macos), and the WiVRn app of the same version on the headset
-- Optional: adb, for connecting over USB without touching the headset (`brew install android-platform-tools`)
+- An Apple Silicon Mac on macOS 26 or later
+- [WiVRn](https://github.com/orchardxr/wivrn-macos), and the WiVRn app of the same version on the headset
+- A headset compatible with WiVRn, connected over USB. I've tested Microlens with the Meta Quest 3 only, but in theory it should be compatible with other headsets.
+- `adb`, for connecting over USB.
 
-## Setting up WiVRn
+## Setup
 
-1. **On the Mac:** download the latest release of [WiVRn for macOS](https://github.com/orchardxr/wivrn-macos/releases). Move `WiVRn.app` to `/Applications`, where Microlens looks for it, and open it once. Microlens starts it from then on.
-2. **On the Quest:** put the headset in developer mode (in the Meta Horizon phone app, under Devices → Headset settings → Developer mode). Then plug it into the Mac, and allow USB debugging when the headset asks.
-3. **Install the matching client.** The WiVRn app on the headset must be exactly the same version as the WiVRn server in WiVRn for macOS (shown in its About window). The Meta Store version is often newer, so sideload the matching `WiVRn-release.apk` from [WiVRn's releases](https://github.com/WiVRn/WiVRn/releases):
-   ```bash
-   adb install WiVRn-release.apk
-   ```
-4. **Connect.** Open Microlens and put the headset on. Over USB with adb installed, Microlens connects on its own. It forwards WiVRn's port (`adb reverse tcp:9757 tcp:9757`) and opens the WiVRn app on the headset. The toolbar then shows **Headset Ready**. If it shows **Connect Headset** instead, click it. Without adb, open the WiVRn app on the headset yourself and pick your Mac. That connects over Wi-Fi.
-5. **Enter VR.** Open a WebXR site and press its Enter VR button.
+1. Download [WiVRn for macOS](https://github.com/orchardxr/wivrn-macos/releases) and put it in `WiVRn.app` to `/Applications`, where Microlens looks for it, and open it once. Microlens starts it from then on.
+2. Download `adb` by running `brew install android-platform-tools`.
+3. Set your headset to allow USB debugging. You will likely need to put your headset into developer mode.
+   - On the Quest 3, install the the Meta Horizon phone app, go to Devices → Headset settings → Developer mode, plug the headset into the Mac, and allow USB debugging when the headset asks.
+4. Install the matching WiVRn client on the headset, which must be *exactly* the same version as the WiVRn app on macOS. This is most easily accomplished by sideloading the matching `WiVRn-release.apk` from [WiVRn's releases](https://github.com/WiVRn/WiVRn/releases).
+   - On the Quest 3, run `adb install WiVRn-release.apk` with the headset plugged in.
+5. Open Microlens. WiVRn will launch automatically, and if the headset is correctly connected over USB, the status in the top-right will show "Headset Not Worn". Put on the headset, and the status should change to a button to connect to it.
+6. Either click that button, or just navigate to a WebXR site (e.g. [this one](https://cruzgodar.com/applets/kaleidoscopic-ifs-fractals)) and enter VR in it. That will connect to the headset automatically.
 
-## Building from source
+## How it works
 
-Needs Node 22 (see `.node-version`), Xcode 26 or later, and CMake.
-
-```bash
-git submodule update --init
-npm install
-npm run build
-npm run run
-```
-
-`npm run package` builds `out/Microlens-darwin-arm64/Microlens.app` and a zip of it. If the keychain has a Developer ID Application certificate and a notarytool profile named `microlens`, the app is also signed and notarized. See [scripts/sign.mjs](scripts/sign.mjs).
+Microlens uses Electron for its browser, which is based on Chromium. However, Chromium has no WebXR support on macOS, so Microlens injects the [Immersive Web Emulation Runtime](https://github.com/meta-quest/immersive-web-emulation-runtime) into each page. When a site enters VR, it starts an OpenXR session with [WiVRn](https://github.com/orchardxr/wivrn-macos). Microlens sends the headset and controller poses to the page, which renders with its WebXR code, and then that rendered content is copied directly into the OpenXR pipeline. WiVRn encodes the frames and streams them to the headset, which decodes the video and reprojects it to the current head pose.
 
 ## License
 
