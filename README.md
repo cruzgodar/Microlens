@@ -1,6 +1,6 @@
 # Microlens
 
-Microlens is a small tool for viewing WebXR content on a Mac on a headset connected over USB. It runs a minimal web browser that vends itself as WebXR-capable, and entering VR on a site automatically connects to the headset and begins the session.
+Microlens is a small, free app for viewing WebXR content on a Mac on a headset connected over USB. It runs a minimal web browser that vends itself as WebXR-capable, and entering VR on a site automatically connects to the headset and begins the session.
 
 AI disclosure: while I've put a lot of care into the design and performance of Microlens, it is entirely vibecoded (outside of this readme and the icon). Consider yourself forewarned!
 
@@ -13,10 +13,10 @@ AI disclosure: while I've put a lot of care into the design and performance of M
 
 ## Setup
 
-1. Download [WiVRn for macOS](https://github.com/orchardxr/wivrn-macos/releases) and put it in `WiVRn.app` to `/Applications`, where Microlens looks for it, and open it once. Microlens starts it from then on.
+1. Download [WiVRn for macOS](https://github.com/orchardxr/wivrn-macos/releases), put it in `/Applications`, and open it once. Microlens will start it automatically after that.
 2. Download `adb` by running `brew install android-platform-tools`.
 3. Set your headset to allow USB debugging. You will likely need to put your headset into developer mode.
-   - On the Quest 3, install the the Meta Horizon phone app, go to Devices → Headset settings → Developer mode, plug the headset into the Mac, and allow USB debugging when the headset asks.
+   - On the Quest 3, install the the Meta Horizon phone app, go to Devices → Headset settings → Developer mode, plug the headset into the Mac, and allow USB debugging when the headset asks. (You can delete the phone app after that!)
 4. Install the matching WiVRn client on the headset, which must be *exactly* the same version as the WiVRn app on macOS. This is most easily accomplished by sideloading the matching `WiVRn-release.apk` from [WiVRn's releases](https://github.com/WiVRn/WiVRn/releases).
    - On the Quest 3, run `adb install WiVRn-release.apk` with the headset plugged in.
 5. Open Microlens. WiVRn will launch automatically, and if the headset is correctly connected over USB, the status in the top-right will show "Headset Not Worn". Put on the headset, and the status should change to a button to connect to it.
