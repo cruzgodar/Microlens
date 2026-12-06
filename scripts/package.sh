@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds out/Microlens-darwin-arm64/Microlens.app: the same app as scripts/run.sh, double-clickable, and
-# out/Microlens-<version>-arm64.zip to distribute. Signed with your Developer ID and notarized when the keychain has
+# out/Microlens.zip to distribute. Signed with your Developer ID and notarized when the keychain has
 # them, else signed ad hoc for this Mac only (see scripts/sign.mjs). MICROLENS_PACKAGE_OUT=dir builds it in another
 # folder (say, while the app in out/ is running).
 set -euo pipefail
@@ -68,7 +68,7 @@ app="$outDir/Microlens-darwin-arm64/Microlens.app"
 node scripts/sign.mjs "$app"
 
 # ditto keeps the signature and the stapled ticket intact (Finder's Compress can break them).
-zip="$outDir/Microlens-$version-arm64.zip"
+zip="$outDir/Microlens.zip"
 rm -f "$zip"
 ditto -c -k --keepParent "$app" "$zip"
 echo "built $app ($(du -sh "$app" | cut -f1)) and $zip ($(du -sh "$zip" | cut -f1))"
