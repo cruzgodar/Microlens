@@ -2,7 +2,7 @@
 
 <a href="https://github.com/cruzgodar/Microlens/releases/latest/download/Microlens.zip"><img src="https://raw.githubusercontent.com/cruzgodar/Microlens/refs/heads/main/resources/Download.png" width="200" alt="Download for macOS"/></a>
 
-Microlens is a small, free app for viewing WebXR content on a Mac on a headset connected over USB. It runs a minimal web browser that vends itself as WebXR-capable, and entering VR on a site automatically connects to the headset and begins the session.
+Microlens is a small, free app for viewing WebXR content on a Mac with a headset connected over USB. It runs a minimal web browser that vends itself as WebXR-capable, and entering VR on a site automatically connects to the headset and begins the session.
 
 Limitations of Electron mean that the webpage unfortunately cannot be interacted with during a VR session (this is usually not a problem, but if there are settings on the page, it means another person can't change them while you're in VR). Instead, during a session, the headset view is shown in place of the webpage.
 
